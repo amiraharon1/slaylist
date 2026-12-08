@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.0.3';
 const CONFIG = {
   appKey: '2rimehxmkocy6rd',
   redirect: 'https://amiraharon1.github.io/slaylist/',
@@ -100,8 +100,7 @@ async function downloadMp3(url, name) {
   let blob;
   try { const r = await fetch(url); if (!r.ok) throw 0; blob = await r.blob(); }
   catch (e) { toast('ההורדה לא הצליחה'); return; }
-  // generic type so WhatsApp treats it as a document, not an audio message
-  const file = new File([new Blob([blob], { type: 'application/octet-stream' })], name, { type: 'application/octet-stream' });
+  const file = new File([blob], name, { type: 'audio/mpeg' });
   if (isTouch() && navigator.canShare && navigator.canShare({ files: [file] })) {
     try { await navigator.share({ files: [file] }); return; }
     catch (e) {

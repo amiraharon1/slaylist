@@ -22,6 +22,7 @@ html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Heebo,sys
 body::before{content:'';position:fixed;top:0;left:0;right:0;height:env(safe-area-inset-top);background:var(--bg);z-index:45}
 body{min-height:100vh;padding-bottom:calc(150px + env(safe-area-inset-bottom))}
 body.viewer{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
+body.viewer .wrap,body.viewer .player .in2{max-width:500px}
 button,input,textarea,select{font:inherit;color:inherit}
 button{cursor:pointer;border:0;background:none;padding:0}
 button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
@@ -153,6 +154,6 @@ body.admin .player{bottom:calc(58px + env(safe-area-inset-bottom));padding-botto
 <div id="tabs" class="tabs" hidden></div>
 <div id="overlay"></div>
 <audio id="audio" preload="none"></audio>
-<script src="app.js?v=1.4.0"></script>
+<script src="app.js?v=1.4.1"></script>
 </body>
 </html>

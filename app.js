@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.4.1';
 const CONFIG = {
   appKey: '2rimehxmkocy6rd',
   redirect: 'https://amiraharon1.github.io/slaylist/',
@@ -428,7 +428,8 @@ async function revokeAll(a) {
    ===================================================================== */
 const UI = { tab: 'artists', artist: null, q: '', open: {}, up: null, showArchive: false, dview: 'artist', song: null, ver: null };
 const IS_MAC = new URLSearchParams(location.search).get('mac') === '1';
-const isDesk = () => IS_MAC || window.innerWidth >= 1000;
+// Mac app and any computer browser: always the desktop layout. iPhone/iPad: the phone layout.
+const isDesk = () => IS_MAC || !isTouch();
 async function startAdmin() {
   document.body.className = 'admin';
   const link = document.createElement('link'); link.rel = 'manifest'; link.href = 'manifest.webmanifest'; document.head.appendChild(link);

@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 const CONFIG = {
   appKey: '2rimehxmkocy6rd',
   redirect: 'https://amiraharon1.github.io/slaylist/',
@@ -426,7 +426,9 @@ async function revokeAll(a) {
 /* =====================================================================
    ADMIN UI
    ===================================================================== */
-const UI = { tab: 'artists', artist: null, q: '', open: {}, up: null, showArchive: false };
+const UI = { tab: 'artists', artist: null, q: '', open: {}, up: null, showArchive: false, dview: 'artist', song: null, ver: null };
+const IS_MAC = new URLSearchParams(location.search).get('mac') === '1';
+const isDesk = () => IS_MAC || window.innerWidth >= 1000;
 async function startAdmin() {
   document.body.className = 'admin';
   const link = document.createElement('link'); link.rel = 'manifest'; link.href = 'manifest.webmanifest'; document.head.appendChild(link);
@@ -451,6 +453,7 @@ async function startAdmin() {
   app.addEventListener('click', adminClick);
   app.addEventListener('input', adminInput);
   app.addEventListener('keydown', e => {
+    if (e.target.id === 'dnote' && e.key === 'Enter') { e.preventDefault(); const b = $('[data-a=dnoteAdd]'); if (b) b.click(); return; }
     if (e.target.dataset.i === 'artistName' && (e.key === 'Enter' || e.key === ',') && UI.up) {
       e.preventDefault(); const n = UI.up.artistName.trim(); if (!n) return;
       if (!UI.up.artists.some(x => norm(x) === norm(n))) UI.up.artists.push(findArtist(n) ? findArtist(n).name : n);
@@ -473,20 +476,96 @@ async function showLogin(msg) {
     '<a class="btn pri" href="' + esc(url) + '" style="text-decoration:none">התחבר ל-Dropbox</a><div class="small" dir="ltr">v' + APP_VERSION + '</div></div>';
 }
 function renderTabs() {
-  const t = $('#tabs'); t.hidden = false;
+  const t = $('#tabs'); t.hidden = isDesk(); document.body.classList.toggle('desk', isDesk()); if (isDesk()) return;
   const b = (id, label, ic) => '<button data-tab="' + id + '" class="' + (UI.tab === id || (id === 'artists' && UI.tab === 'artist') ? 'on' : '') + '">' + ic + label + '</button>';
   t.innerHTML = b('artists', 'אמנים', IC.users) + b('upload', 'העלאה', IC.up) + b('links', 'קישורים', IC.link);
   t.onclick = e => { const x = e.target.closest('[data-tab]'); if (!x) return; UI.tab = x.dataset.tab; if (UI.tab === 'artists') UI.artist = null; renderTabs(); render(); window.scrollTo(0, 0); };
 }
 function render() {
   const app = $('#app');
+  document.body.classList.toggle('desk', isDesk()); $('#tabs').hidden = isDesk();
+  if (isDesk()) { app.innerHTML = viewDesktop(); rerenderPlaying(); return; }
   if (UI.tab === 'artist' && artistById(UI.artist)) app.innerHTML = viewArtist();
   else if (UI.tab === 'upload') app.innerHTML = viewUpload();
   else if (UI.tab === 'links') app.innerHTML = viewLinks();
   else { UI.tab = 'artists'; app.innerHTML = viewArtists(); }
   rerenderPlaying();
 }
-function go(tab, artist) { UI.tab = tab; if (artist !== undefined) UI.artist = artist; renderTabs(); render(); window.scrollTo(0, 0); }
+function go(tab, artist) {
+  UI.tab = tab; if (artist !== undefined) UI.artist = artist;
+  if (isDesk()) { if (tab === 'artist' && artist) { UI.dview = 'artist'; } if (tab === 'links') UI.dview = 'links'; if (tab === 'artists' && !artist) UI.artist = UI.artist && artistById(UI.artist) ? UI.artist : null; }
+  renderTabs(); render(); window.scrollTo(0, 0);
+}
+window.addEventListener('resize', () => { if (L) { clearTimeout(window.__rz); window.__rz = setTimeout(() => { renderTabs(); render(); }, 120); } });
+
+/* ---- desktop (Mac) layout ---- */
+function viewDesktop() {
+  const q = norm(UI.q);
+  if (!UI.artist && UI.dview === 'artist') { const first = L.artists.filter(a => !a.archived).sort((a, b) => artistUpdated(b).localeCompare(artistUpdated(a)))[0]; if (first) UI.artist = first.id; }
+  const art = artistById(UI.artist);
+  // sidebar
+  let arts = L.artists.filter(a => !!a.archived === UI.showArchive);
+  if (q) arts = arts.filter(a => norm(a.name).includes(q) || songsOf(a.id).some(x => norm(x.title).includes(q)));
+  arts.sort((a, b) => artistUpdated(b).localeCompare(artistUpdated(a)));
+  const prodCount = L.songs.filter(x => stageOf(x) === 'production').length;
+  const sideItem = (act, id, label, count, on, dot) => '<button class="sb' + (on ? ' on' : '') + '" data-a="' + act + '" data-id="' + esc(id) + '"><span class="grow">' + esc(label) + '</span>' + (dot ? '<span class="dot"></span>' : '') + (count !== '' ? '<span class="cnt">' + count + '</span>' : '') + '</button>';
+  let side = '<nav class="side"><div class="sh">שירים</div>' + sideItem('dview', 'all', 'כל השירים', L.songs.length, UI.dview === 'all') + sideItem('dview', 'prod', 'בהפקה', prodCount, UI.dview === 'prod') +
+    '<div class="sh">' + (UI.showArchive ? 'ארכיון' : 'אמנים') + '</div>' +
+    arts.map(a => sideItem('dartist', a.id, a.name, songsOf(a.id).length, UI.dview === 'artist' && UI.artist === a.id, songsOf(a.id).some(x => stageOf(x) === 'production'))).join('') +
+    (UI.showArchive ? '' : '<button class="sb" data-a="newArtist" style="color:var(--acc2)">+ אמן חדש</button>') +
+    '<div class="sh">עוד</div>' + sideItem('dview', 'links', 'קישורים', '', UI.dview === 'links') + sideItem('toggleArchive', '', UI.showArchive ? 'חזרה לאמנים' : 'ארכיון', '', false) +
+    '<div class="small" style="margin-top:auto;padding:8px" dir="ltr">Slaylist v' + APP_VERSION + '</div></nav>';
+  // toolbar
+  const title = UI.dview === 'all' ? 'כל השירים' : UI.dview === 'prod' ? 'בהפקה' : UI.dview === 'links' ? 'קישורים' : art ? art.name : 'Slaylist';
+  let bar = '<header class="tb"><div style="width:236px"></div><b>' + esc(title) + '</b>' + (UI.dview === 'artist' && art ? '<button class="mbtn" data-a="artistMenu" aria-label="אפשרויות אמן">' + IC.more + '</button>' : '') +
+    '<span class="grow"></span><label class="mbtn pri" for="dfile">+ העלאה</label><input id="dfile" type="file" accept=".mp3,audio/mpeg" multiple data-i="file" style="position:absolute;opacity:0;width:1px;height:1px;pointer-events:none">' +
+    '<input class="msearch" type="search" placeholder="חיפוש שירים ואמנים" value="' + esc(UI.q) + '" data-i="q" aria-label="חיפוש"></header>';
+  let main;
+  if (UI.dview === 'links') main = '<section class="detail" style="padding:6px 10px">' + viewLinks() + '</section>';
+  else {
+    let songs = UI.dview === 'all' ? L.songs.slice() : UI.dview === 'prod' ? L.songs.filter(x => stageOf(x) === 'production') : art ? songsOf(art.id) : [];
+    if (q) songs = songs.filter(x => norm(x.title).includes(q) || artistNamesOf(x).some(n => norm(n).includes(q)));
+    songs.sort((a, b) => songUpdated(b).localeCompare(songUpdated(a)));
+    if (!songs.some(x => x.id === UI.song)) UI.song = songs[0] ? songs[0].id : null;
+    const list = '<section class="mid">' + (songs.length ? songs.map(x => {
+      const vs = versionsOf(x.id); const prod = stageOf(x) === 'production';
+      const sub = (UI.dview !== 'artist' ? joinNames(artistNamesOf(x)) + ' · ' : (artIdsOther(x, art).length ? 'עם ' + joinNames(artIdsOther(x, art)) + ' · ' : '')) + vs.length + (vs.length === 1 ? ' גרסה' : ' גרסאות') + ' · ' + fmtDate(songUpdated(x));
+      return '<button class="srow' + (x.id === UI.song ? ' on' : '') + '" data-a="dsong" data-id="' + x.id + '"><span class="row"><span class="grow" style="font-size:14px;font-weight:600">' + esc(x.title) + '</span><span class="chip' + (prod ? ' gold' : '') + '">' + (prod ? 'בהפקה' : 'סקיצה') + '</span></span><span class="small">' + esc(sub) + '</span></button>';
+    }).join('') : '<div class="empty">' + (art || UI.dview !== 'artist' ? 'אין שירים' : 'אין עדיין אמנים') + '<br><label class="mbtn pri" for="dfile" style="margin-top:10px;display:inline-flex">העלה גרסה</label></div>') + '</section>';
+    main = list + '<section class="detail">' + (UI.song ? viewSongDetail(songById(UI.song), art) : '<div class="empty">בחר שיר</div>') + '</section>';
+  }
+  let html = bar + '<div class="dwrap">' + side + main + '</div>';
+  if (UI.tab === 'upload') html += '<div class="dmodal"><div class="dpanel">' + viewUpload().replace('<div class="wrap">', '<div>') + '<button class="mbtn" data-a="dcancel" style="margin-top:8px">ביטול</button></div></div>';
+  return html;
+}
+function artIdsOther(s, art) { return artistNamesOf(s).filter(n => !art || n !== art.name); }
+function viewSongDetail(s, art) {
+  const vs = versionsOf(s.id); if (!vs.some(v => v.id === UI.ver)) UI.ver = vs[0] ? vs[0].id : null;
+  const sendTo = art && artistIdsOf(s).includes(art.id) ? art : artistById(artistIdsOf(s)[0]);
+  let h = '<div class="dhead"><div class="row"><span style="font-size:24px;font-weight:700">' + esc(s.title) + '</span>' + (stageOf(s) === 'production' ? '<span class="chip gold">בהפקה</span>' : '<span class="chip">סקיצה</span>') +
+    '<span class="grow"></span>' + (sendTo && songLinkFor(sendTo, s) ? '<button class="mbtn" data-a="dsend" data-id="' + sendTo.id + '">שלח ל' + esc(sendTo.name) + '</button>' : '') +
+    '<button class="mbtn" data-a="songMenu" data-id="' + s.id + '" aria-label="אפשרויות שיר">' + IC.more + '</button></div>' +
+    '<div class="small" style="font-size:13px">' + esc(joinNames(artistNamesOf(s))) + ' · ' + vs.length + (vs.length === 1 ? ' גרסה' : ' גרסאות') + ' · עודכן ' + esc(fmtDate(songUpdated(s))) + ' · ' + (s.noShare ? 'שיתוף כבוי' : 'שיתוף מותר') + '</div></div>';
+  h += '<div class="vtable"><div class="vth"><span style="width:26px"></span><span style="width:64px">גרסה</span><span style="width:56px">סוג</span><span style="width:56px">תאריך</span><span class="grow">הערה אחרונה</span><span style="width:52px">הערות</span><span style="width:28px"></span></div>';
+  vs.forEach(v => {
+    const nn = (v.notes || []).length; const last = nn ? v.notes[nn - 1].text : '';
+    h += '<div class="vtr' + (v.id === UI.ver ? ' sel' : '') + '" data-pkey="a:' + v.id + '" data-a="dver" data-id="' + v.id + '">' +
+      '<button class="pbtn" data-playbtn data-a="play" data-id="' + v.id + '" aria-label="נגן">' + IC.play + '</button>' +
+      '<span style="width:64px;font-weight:600">גרסה ' + v.n + '</span><span style="width:56px;color:' + (v.type === 'mix' || v.type === 'master' ? 'var(--acc2)' : 'var(--mut)') + '">' + TYPES[v.type] + '</span>' +
+      '<span style="width:56px;color:var(--mut)">' + esc(fmtDate(v.date)) + '</span><span class="grow" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#B8B8B8">' + esc(last) + '</span>' +
+      '<button style="width:52px;color:var(--mut);text-align:right" data-a="verEdit" data-id="' + v.id + '" aria-label="סוג ומחיקה">' + (nn || '') + ' ✎</button>' +
+      '<button class="pbtn sq" data-a="verMenu" data-id="' + v.id + '" aria-label="שתף או הורד">' + IC.share + '</button></div>';
+  });
+  h += '</div>';
+  const v = vs.find(x => x.id === UI.ver);
+  if (v) {
+    h += '<div class="notes"><div class="sh" style="padding:0 0 6px">הערות לגרסה ' + v.n + ' · ' + esc(joinNames(artistNamesOf(s))) + ' ' + (artistIdsOf(s).length > 1 ? 'רואים' : 'רואה') + ' אותן</div>' +
+      (v.notes || []).map(n => '<div class="nrow"><span style="color:var(--mut)">' + esc(fmtDate(n.date)) + '</span><span class="grow" style="white-space:pre-wrap">' + esc(n.text) + '</span><button data-a="dnoteDel" data-id="' + n.id + '" aria-label="מחק הערה" style="color:var(--red);font-size:16px;width:24px">×</button></div>').join('') +
+      '<div class="row" style="margin-top:6px"><input class="min grow" id="dnote" placeholder="הוסף הערה…" aria-label="הערה חדשה"><button class="mbtn" data-a="dnoteAdd">הוסף</button></div></div>';
+  }
+  h += '<div class="dhint">גרור MP3 לכל מקום בחלון' + (IS_MAC ? ' או לאייקון ב-Dock' : '') + '</div>';
+  return h;
+}
 
 /* ---- artists list ---- */
 function viewArtists() {
@@ -690,7 +769,7 @@ async function doUpload() {
     store.set('sl_lastArtist', a.id);
     for (const id of artistIdsOf(s)) await publishArtist(id);
     await save();
-    UI.up = null; UI.open[s.id] = true; go('artist', a.id);
+    UI.up = null; UI.open[s.id] = true; UI.song = s.id; UI.ver = null; go('artist', a.id);
     afterUpload(s, v);
     if (UI.queue && UI.queue.length) startUpload(UI.queue.shift(), a.id);
   } catch (e) { console.error(e); u.busy = false; render(); err('ההעלאה לא הצליחה. בדוק חיבור ונסה שוב.'); }
@@ -748,6 +827,14 @@ function adminClick(e) {
   const id = b.dataset.id; const act = b.dataset.a;
   switch (act) {
     case 'openArtist': go('artist', id); break;
+    case 'dartist': UI.dview = 'artist'; UI.artist = id; UI.song = null; render(); break;
+    case 'dview': UI.dview = id; UI.song = null; render(); break;
+    case 'dsong': UI.song = id; UI.ver = null; render(); break;
+    case 'dver': if (!e.target.closest('button')) { UI.ver = id; render(); } break;
+    case 'dsend': { const s = songById(UI.song); const l = songLinkFor(artistById(id), s); if (l) shareLink(l); break; }
+    case 'dcancel': UI.up = null; UI.queue = []; UI.tab = 'artist'; render(); break;
+    case 'dnoteAdd': { const v = L.versions.find(x => x.id === UI.ver); const t = ($('#dnote') || {}).value; if (!v || !t || !t.trim()) break; const s = songById(v.songId); v.notes = (v.notes || []).concat({ id: rid(8), date: nowISO(), text: t.trim() }); touch(v); render(); publishWithStatus(artistIdsOf(s), 'ההערה נוספה').then(render); break; }
+    case 'dnoteDel': { const v = L.versions.find(x => (x.notes || []).some(n => n.id === id)); if (!v) break; const s = songById(v.songId); v.notes = v.notes.filter(n => n.id !== id); touch(v); render(); publishWithStatus(artistIdsOf(s)).then(render); break; }
     case 'back': go('artists', null); break;
     case 'toggleArchive': UI.showArchive = !UI.showArchive; render(); break;
     case 'newArtist': askText('אמן חדש', '', 'שם האמן', async name => { L.artists.push(touch({ id: rid(10), name, createdAt: nowISO() })); await save(); render(); }); break;

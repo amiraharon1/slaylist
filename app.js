@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.2';
 const CONFIG = {
   appKey: '2rimehxmkocy6rd',
   redirect: 'https://amiraharon1.github.io/slaylist/',
@@ -100,7 +100,8 @@ async function downloadMp3(url, name) {
   let blob;
   try { const r = await fetch(url); if (!r.ok) throw 0; blob = await r.blob(); }
   catch (e) { toast('ההורדה לא הצליחה'); return; }
-  const file = new File([blob], name, { type: 'audio/mpeg' });
+  // generic type so WhatsApp treats it as a document, not an audio message
+  const file = new File([new Blob([blob], { type: 'application/octet-stream' })], name, { type: 'application/octet-stream' });
   if (isTouch() && navigator.canShare && navigator.canShare({ files: [file] })) {
     try { await navigator.share({ files: [file] }); return; }
     catch (e) {
@@ -516,31 +517,44 @@ function guessType(name, song) {
   if (song) { const v = versionsOf(song.id)[0]; if (v) return v.type; }
   return 'sketch';
 }
+const norm = t => String(t || '').trim().replace(/\s+/g, ' ').toLowerCase();
+function findArtist(name) { const n = norm(name); return n ? L.artists.find(a => norm(a.name) === n) : null; }
+function findSong(artist, title) { const n = norm(title); return artist && n ? songsOf(artist.id).find(x => norm(x.title) === n) : null; }
 function startUpload(file, artistId) {
   const key = keyOf(file.name);
-  const song = key ? L.songs.find(s => (s.aliases || []).includes(key) || s.title.toLowerCase() === key) : null;
+  const song = key ? L.songs.find(s => (s.aliases || []).includes(key) || norm(s.title) === key) : null;
   const pref = UI.pref || {}; UI.pref = null;
   const pSong = !song && pref.songId ? songById(pref.songId) : null;
-  UI.up = { file, key, artistId: song ? song.artistId : (pref.artistId || artistId || store.get('sl_lastArtist') || (L.artists[0] && L.artists[0].id) || 'new'), songId: song ? song.id : (pSong ? pSong.id : 'new'), newArtist: '', newSong: '', type: guessType(file.name, song || pSong), note: '', busy: false, pct: 0 };
-  if (UI.up.artistId !== 'new' && !artistById(UI.up.artistId)) UI.up.artistId = L.artists[0] ? L.artists[0].id : 'new';
+  const s0 = song || pSong;
+  const a0 = s0 ? artistById(s0.artistId) : artistById(pref.artistId || artistId || store.get('sl_lastArtist'));
+  UI.up = { file, key, artistName: a0 ? a0.name : '', songName: s0 ? s0.title : '', matched: !!song, type: guessType(file.name, s0), note: '', busy: false, pct: 0 };
   go('upload');
+}
+function upSuggest(kind) {
+  const u = UI.up; const q = norm(kind === 'artist' ? u.artistName : u.songName);
+  let pool;
+  if (kind === 'artist') pool = L.artists.filter(a => !a.archived).sort((x, y) => artistUpdated(y).localeCompare(artistUpdated(x))).map(a => a.name);
+  else { const a = findArtist(u.artistName); pool = a ? sortedSongs(a.id).map(x => x.title) : []; }
+  const exact = pool.some(n => norm(n) === q);
+  const list = exact ? [] : pool.filter(n => !q || norm(n).includes(q)).slice(0, 8);
+  let hint;
+  if (kind === 'artist') hint = !q ? '' : exact ? '' : 'אמן חדש';
+  else { const a = findArtist(u.artistName); const sg = findSong(a, u.songName); hint = !q ? '' : sg ? 'גרסה ' + ((versionsOf(sg.id)[0] ? versionsOf(sg.id)[0].n : 0) + 1) + (u.matched && u.key && (sg.aliases || []).includes(u.key) ? ' · זוהה מ-' + u.key.toUpperCase() : '') : 'שיר חדש · גרסה 1'; }
+  return '<div class="small" style="min-height:18px;padding:4px 4px 0">' + esc(hint) + '</div>' +
+    (list.length ? '<div style="display:flex;flex-wrap:wrap;gap:6px;padding-top:4px">' + list.map(n => '<button class="chip" style="height:34px;font-size:14px;padding:0 12px;color:var(--ink)" data-a="' + (kind === 'artist' ? 'pickArtist' : 'pickSong') + '" data-id="' + esc(n) + '">' + esc(n) + '</button>').join('') + '</div>' : '');
+}
+function refreshSuggest() {
+  const a = $('#sugA'), s = $('#sugS'); if (a) a.innerHTML = upSuggest('artist'); if (s) s.innerHTML = upSuggest('song');
 }
 function viewUpload() {
   const u = UI.up;
   let h = '<div class="wrap"><h1 style="margin-bottom:16px">העלאת גרסה</h1>';
   h += '<label class="drop" for="file">' + '<span style="color:var(--acc)">' + IC.music + '</span><span class="grow">' +
-    (u ? '<span dir="ltr" style="display:block;font-weight:700;text-align:right">' + esc(u.file.name) + '</span><span class="small">' + (u.file.size / 1048576).toFixed(1) + 'MB</span>' : '<span style="font-weight:700">בחר קובץ MP3</span><span class="small" style="display:block">' + (isTouch() ? 'מ-Files או מ-Dropbox' : 'או גרור לכאן מ-Finder') + '</span>') +
+    (u ? '<span dir="ltr" style="display:block;font-weight:700;text-align:right;overflow-wrap:anywhere">' + esc(u.file.name) + '</span><span class="small">' + (u.file.size / 1048576).toFixed(1) + 'MB</span>' : '<span style="font-weight:700">בחר קובץ MP3</span><span class="small" style="display:block">' + (isTouch() ? 'מ-Files או מ-Dropbox' : 'או גרור לכאן מ-Finder') + '</span>') +
     '</span><span style="color:var(--acc);font-size:14px">' + (u ? 'החלף' : '') + '</span></label><input id="file" type="file" accept=".mp3,audio/mpeg" data-i="file" style="position:absolute;opacity:0;width:1px;height:1px;pointer-events:none">';
   if (!u) return h + '</div>';
-  const arts = L.artists.filter(a => !a.archived).sort((a, b) => a.name.localeCompare(b.name, 'he'));
-  h += '<div class="field"><span>אמן</span><select class="in" data-i="artistId" aria-label="אמן">' + arts.map(a => '<option value="' + a.id + '"' + (a.id === u.artistId ? ' selected' : '') + '>' + esc(a.name) + '</option>').join('') + '<option value="new"' + (u.artistId === 'new' ? ' selected' : '') + '>+ אמן חדש</option></select></div>';
-  if (u.artistId === 'new') h += '<div class="field"><span>שם האמן</span><input class="in" data-i="newArtist" value="' + esc(u.newArtist) + '" placeholder="אמילי קופר"></div>';
-  const songs = u.artistId === 'new' ? [] : sortedSongs(u.artistId);
-  if (u.songId !== 'new' && !songs.some(s => s.id === u.songId)) u.songId = 'new';
-  const curSong = songById(u.songId);
-  const nextN = curSong ? (versionsOf(curSong.id)[0] ? versionsOf(curSong.id)[0].n + 1 : 1) : 1;
-  h += '<div class="field"><span>שיר' + (curSong && u.key && (curSong.aliases || []).includes(u.key) ? ' · זוהה מ-' + esc(u.key.toUpperCase()) : '') + ' · גרסה ' + nextN + '</span><select class="in" data-i="songId" aria-label="שיר">' + songs.map(s => '<option value="' + s.id + '"' + (s.id === u.songId ? ' selected' : '') + '>' + esc(s.title) + '</option>').join('') + '<option value="new"' + (u.songId === 'new' ? ' selected' : '') + '>+ שיר חדש</option></select></div>';
-  if (u.songId === 'new') h += '<div class="field"><span>שם השיר בעברית' + (u.key ? ' (' + esc(u.key.toUpperCase()) + ')' : '') + '</span><input class="in" data-i="newSong" value="' + esc(u.newSong) + '" placeholder="ילדות רעות"></div>';
+  h += '<div class="field"><span>אמן</span><input class="in" data-i="artistName" value="' + esc(u.artistName) + '" placeholder="אמילי קופר" autocomplete="off" aria-label="אמן"><div id="sugA">' + upSuggest('artist') + '</div></div>';
+  h += '<div class="field"><span>שיר (בעברית)</span><input class="in" data-i="songName" value="' + esc(u.songName) + '" placeholder="ילדות רעות" autocomplete="off" aria-label="שיר"><div id="sugS">' + upSuggest('song') + '</div></div>';
   h += '<div class="field"><span>סוג</span><div class="seg" role="radiogroup">' + TYPE_ORDER.map(t => '<button role="radio" aria-checked="' + (u.type === t) + '" class="' + (u.type === t ? 'on' : '') + '" data-a="type" data-id="' + t + '">' + TYPES[t] + '</button>').join('') + '</div></div>';
   h += '<div class="field"><span>הערה לאמן (לא חובה)</span><textarea class="in" data-i="note" placeholder="פתחתי את הפזמון, מה דעתך על הכינורות?">' + esc(u.note) + '</textarea></div>';
   h += '<div id="uperr" class="small" style="color:var(--red);min-height:18px"></div>';
@@ -552,14 +566,15 @@ async function doUpload() {
   const u = UI.up; if (!u || u.busy) return;
   const err = m => { const e = $('#uperr'); if (e) e.textContent = m; };
   if (!/\.mp3$/i.test(u.file.name) && u.file.type !== 'audio/mpeg') return err('אפשר להעלות רק MP3');
-  if (u.artistId === 'new' && !u.newArtist.trim()) return err('צריך שם לאמן');
-  if (u.songId === 'new' && !u.newSong.trim()) return err('צריך שם לשיר בעברית');
+  if (!u.artistName.trim()) return err('צריך שם לאמן');
+  if (!u.songName.trim()) return err('צריך שם לשיר בעברית');
   u.busy = true; u.pct = 0; render();
   try {
-    let a = artistById(u.artistId);
-    if (!a) { a = touch({ id: rid(10), name: u.newArtist.trim(), createdAt: nowISO() }); L.artists.push(a); }
-    let s = songById(u.songId);
-    if (!s) { s = touch({ id: rid(10), artistId: a.id, title: u.newSong.trim(), aliases: [], stage: 'sketch', createdAt: nowISO() }); L.songs.push(s); }
+    let a = findArtist(u.artistName);
+    if (!a) { a = touch({ id: rid(10), name: u.artistName.trim().replace(/\s+/g, ' '), createdAt: nowISO() }); L.artists.push(a); }
+    if (a.archived) { a.archived = false; touch(a); }
+    let s = findSong(a, u.songName);
+    if (!s) { s = touch({ id: rid(10), artistId: a.id, title: u.songName.trim().replace(/\s+/g, ' '), aliases: [], stage: 'sketch', createdAt: nowISO() }); L.songs.push(s); }
     if (u.key && !(s.aliases || []).includes(u.key)) { s.aliases = (s.aliases || []).concat(u.key); touch(s); }
     const n = (versionsOf(s.id)[0] ? versionsOf(s.id)[0].n : 0) + 1;
     const v = { id: rid(10), songId: s.id, n, type: u.type, date: nowISO(), path: '/audio/' + a.id + '/' + s.id + '/' + rid(8) + '.mp3', size: u.file.size, origName: u.file.name, notes: u.note.trim() ? [{ id: rid(8), date: nowISO(), text: u.note.trim() }] : [] };
@@ -596,17 +611,17 @@ function setupDrop() {
 function adminInput(e) {
   const k = e.target.dataset.i; if (!k) return;
   if (k === 'q') { UI.q = e.target.value; const pos = e.target.selectionStart; render(); const i = $('[data-i="q"]'); if (i) { i.focus(); try { i.setSelectionRange(pos, pos); } catch (x) {} } return; }
-  if (UI.up && (k === 'newArtist' || k === 'newSong' || k === 'note')) UI.up[k] = e.target.value;
+  if (UI.up && k === 'note') UI.up.note = e.target.value;
+  if (UI.up && (k === 'artistName' || k === 'songName')) {
+    UI.up[k] = e.target.value; UI.up.matched = false;
+    if (k === 'songName') { const sg = findSong(findArtist(UI.up.artistName), UI.up.songName); if (sg) UI.up.type = guessType(UI.up.file.name, sg); }
+    refreshSuggest();
+  }
 }
 function adminChange(e) {
   const k = e.target.dataset.i; if (!k) return;
   if (k === 'file') { const f = e.target.files[0]; if (f) startUpload(f, UI.artist); return; }
-  if (UI.up && (k === 'artistId' || k === 'songId')) {
-    UI.up[k] = e.target.value;
-    if (k === 'artistId') UI.up.songId = 'new';
-    if (k === 'songId') UI.up.type = guessType(UI.up.file.name, songById(UI.up.songId));
-    render();
-  }
+
 }
 function adminClick(e) {
   const b = e.target.closest('[data-a]'); if (!b) return;
@@ -627,6 +642,8 @@ function adminClick(e) {
     case 'artistMenu': artistMenu(artistById(UI.artist)); break;
     case 'uploadFor': UI.pref = { artistId: UI.artist }; go('upload'); break;
     case 'type': if (UI.up) { UI.up.type = id; render(); } break;
+    case 'pickArtist': if (UI.up) { UI.up.artistName = id; render(); const i = $('[data-i=songName]'); if (i && !UI.up.songName) i.focus(); } break;
+    case 'pickSong': if (UI.up) { UI.up.songName = id; const sg = findSong(findArtist(UI.up.artistName), id); if (sg) UI.up.type = guessType(UI.up.file.name, sg); render(); } break;
     case 'doUpload': doUpload(); break;
     case 'replaceArtist': confirmSheet('להחליף את הקישור של ' + artistById(id).name + '?', 'הקישור הישן יפסיק לעבוד. קישורים לשירים ולגרסאות ימשיכו לעבוד.', 'החלף קישור', async () => { const a = artistById(id); await revokeRecord(a); await publishWithStatus(id, 'נוצר קישור חדש'); render(); }); break;
     case 'newArtistLink': { const a = artistById(id); a.revoked = false; touch(a); publishWithStatus(id, 'נוצר קישור חדש').then(render); break; }

@@ -19,6 +19,7 @@
 :root{--bg:#1F0E08;--card:#33180E;--bar:#2A130B;--line:#52291A;--ink:#FBEFE8;--mut:#D4AE9C;--acc:#FF9A6B;--on:#2A0F05;--gold:#F2C14E;--red:#FF8A7A;color-scheme:dark}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Heebo,system-ui,-apple-system,sans-serif}
+body::before{content:'';position:fixed;top:0;left:0;right:0;height:env(safe-area-inset-top);background:var(--bg);z-index:45}
 body{min-height:100vh;padding-bottom:calc(150px + env(safe-area-inset-bottom))}
 body.viewer{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
 button,input,textarea,select{font:inherit;color:inherit}
@@ -110,6 +111,6 @@ body.admin .player{bottom:calc(58px + env(safe-area-inset-bottom));padding-botto
 <div id="tabs" class="tabs" hidden></div>
 <div id="overlay"></div>
 <audio id="audio" preload="none"></audio>
-<script src="app.js?v=1.0.0"></script>
+<script src="app.js?v=1.0.2"></script>
 </body>
 </html>

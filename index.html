@@ -145,6 +145,17 @@ body.admin .player{bottom:calc(58px + env(safe-area-inset-bottom));padding-botto
 .desk .sheet{background:#2C2C2C;border-color:#4A4A4A;border-radius:12px}.desk .menu{background:#1E1E1E;border-radius:8px}.desk .menu button{height:36px;font-size:13px}
 .desk .chip{font-size:11px;padding:1px 7px}
 .desk .empty{color:var(--mut)}
+.in::placeholder{font-style:italic;opacity:.5}
+input[type=date].in{direction:ltr;text-align:right}
+.ver.arch,.vtr.arch{opacity:.5}
+.archtog{align-self:flex-start;padding:6px 10px;text-decoration:underline}
+.space{font-size:12px;color:var(--mut);line-height:1.5}.space.low{color:var(--gold);font-weight:700}
+.ctx{position:fixed;z-index:70;min-width:190px;background:#2C2C2C;border:1px solid #4A4A4A;border-radius:8px;padding:4px;box-shadow:0 10px 30px rgba(0,0,0,.45);display:flex;flex-direction:column;font:13px -apple-system,BlinkMacSystemFont,Heebo,sans-serif;color:#ECECEC}
+.ctx button{height:26px;padding:0 10px;border-radius:5px;text-align:right}.ctx button:hover,.ctx button:focus{background:#B4471F;color:#fff;outline:0}
+.ctx button.danger{color:#FF8A7A}.ctx button.danger:hover,.ctx button.danger:focus{color:#fff}
+.ctx hr{border:0;border-top:1px solid #4A4A4A;margin:4px 6px}
+.desk .vtr.archrow{width:100%;color:var(--mut);font-size:12px;gap:6px;cursor:pointer}.desk .vtr.archrow svg{width:12px;height:12px}
+.desk .vtr{user-select:none;-webkit-user-select:none}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -154,6 +165,6 @@ body.admin .player{bottom:calc(58px + env(safe-area-inset-bottom));padding-botto
 <div id="tabs" class="tabs" hidden></div>
 <div id="overlay"></div>
 <audio id="audio" preload="none"></audio>
-<script src="app.js?v=1.4.1"></script>
+<script src="app.js?v=1.5.0"></script>
 </body>
 </html>

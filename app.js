@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.7.0';
 const CONFIG = {
   appKey: '2rimehxmkocy6rd',
   redirect: 'https://amiraharon1.github.io/slaylist/',
@@ -170,10 +170,12 @@ const P = { key: null, title: '', sub: '', group: null };
 function poolEl(key, group) {
   let it = POOL.get(key);
   if (!it) {
+    it = {};
     const el = new Audio(); el.preload = 'auto';
     el.addEventListener('timeupdate', () => { if (el === audio) tick(); });
+    ['durationchange', 'loadedmetadata', 'progress', 'ended'].forEach(ev => el.addEventListener(ev, () => { noteDur(it.key, el); if (el === audio) tick(); }));
     ['play', 'pause', 'ended'].forEach(ev => el.addEventListener(ev, () => { if (el === audio) { renderPlayer(); rerenderPlaying(); } }));
-    it = { el, group, used: 0, src: null }; POOL.set(key, it);
+    it.key = key; it.el = el; it.group = group; it.used = 0; it.src = null; POOL.set(key, it);
   }
   it.used = Date.now();
   return it;
@@ -217,14 +219,29 @@ function renderPlayer() {
     '<div class="prog" id="prog" role="slider" aria-label="מיקום בשיר" tabindex="0"><i><b id="progb"></b></i></div><span class="time" id="ptime">0:00</span></div>';
   $('#pp').onclick = () => { audio.paused ? audio.play().catch(() => {}) : audio.pause(); };
   const prog = $('#prog');
-  prog.onclick = e => { const r = prog.getBoundingClientRect(); const f = (r.right - e.clientX) / r.width; if (audio.duration) audio.currentTime = Math.max(0, Math.min(1, f)) * audio.duration; };
+  prog.onclick = e => { const r = prog.getBoundingClientRect(); const f = (r.right - e.clientX) / r.width; const d = curDur(); if (d) audio.currentTime = Math.max(0, Math.min(1, f)) * d; };
   prog.onkeydown = e => { if (e.key === 'ArrowLeft') audio.currentTime += 5; if (e.key === 'ArrowRight') audio.currentTime -= 5; };
   tick();
 }
+// Real length of each version. iPhone Safari can report a too-short length right after a jump
+// (it showed "0:18 / 0:18" on a 3:30 song), so we keep the longest length ever seen for it.
+const DUR = (() => { try { return JSON.parse(localStorage.getItem('sl_dur') || '{}'); } catch (e) { return {}; } })();
+function noteDur(key, el) {
+  const d = el.duration; if (!key || !isFinite(d) || d <= 0) return;
+  if (!(DUR[key] >= d - 0.5)) { DUR[key] = Math.round(d * 10) / 10; try { localStorage.setItem('sl_dur', JSON.stringify(DUR)); } catch (e) {} }
+}
+// The length to show, or 0 when it is not known yet (then only the elapsed time is shown).
+function curDur() {
+  const d = isFinite(audio.duration) ? audio.duration : 0, k = Math.max(d, DUR[P.key] || 0);
+  if (!k) return 0;
+  if (!audio.ended && k <= audio.currentTime + 0.75) return 0;   // the reported length is clearly wrong
+  return k;
+}
 function tick() {
   const b = $('#progb'), t = $('#ptime'); if (!b) return;
-  b.style.width = (audio.duration ? audio.currentTime / audio.duration * 100 : 0) + '%';
-  t.textContent = fmtTime(audio.currentTime) + ' / ' + fmtTime(audio.duration);
+  const d = curDur();
+  b.style.width = (d ? Math.min(100, audio.currentTime / d * 100) : 0) + '%';
+  t.textContent = fmtTime(audio.currentTime) + (d ? ' / ' + fmtTime(d) : '');
 }
 function rerenderPlaying() {
   document.querySelectorAll('[data-pkey]').forEach(el => {
@@ -348,6 +365,59 @@ async function token(force) {
   const r = await fetch('https://api.dropboxapi.com/oauth2/token', { method: 'POST', body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: rt, client_id: CONFIG.appKey }) });
   const j = await r.json(); if (!r.ok) { if (r.status === 400) { store.del('sl_refresh'); } throw new Error('nologin'); }
   DBX.token = j.access_token; DBX.exp = Date.now() + (j.expires_in - 120) * 1000; return DBX.token;
+}
+/* ---------- second connections: Demo God and PROD BY (read-only) ----------
+   Slaylist's own Dropbox app only sees Apps/Slaylist. To suggest songs and artists without the Mac,
+   it connects once to each app's own Dropbox app and only reads its library.json. */
+const LINKED_APPS = {
+  demogod: { name: 'Demo God', key: 'bkn4oazyyjsfvdz' },
+  prodby: { name: 'PROD BY', key: 'myf5a8dyvwchhz7' }
+};
+const LINK = { demogod: null, prodby: null, at: {} };   // mapped data per app, and when it was read
+const LTOK = {};
+async function prepareLink(app) {
+  const v = rid(64); store.set('sl_lv_' + app, v);
+  const ch = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(v)));
+  return 'https://www.dropbox.com/oauth2/authorize?' + new URLSearchParams({ client_id: LINKED_APPS[app].key, response_type: 'code', code_challenge: ch, code_challenge_method: 'S256', redirect_uri: CONFIG.redirect, token_access_type: 'offline', state: 'link-' + app });
+}
+async function finishLink(app, code) {
+  const r = await fetch('https://api.dropboxapi.com/oauth2/token', { method: 'POST', body: new URLSearchParams({ code, grant_type: 'authorization_code', client_id: LINKED_APPS[app].key, redirect_uri: CONFIG.redirect, code_verifier: store.get('sl_lv_' + app) || '' }) });
+  const j = await r.json(); if (!r.ok || !j.refresh_token) throw new Error(j.error_description || 'link');
+  store.set('sl_rt_' + app, j.refresh_token); store.del('sl_lv_' + app);
+  LTOK[app] = { t: j.access_token, exp: Date.now() + (j.expires_in - 120) * 1000 };
+}
+async function linkToken(app) {
+  const c = LTOK[app]; if (c && Date.now() < c.exp) return c.t;
+  const rt = store.get('sl_rt_' + app); if (!rt) return null;
+  const r = await fetch('https://api.dropboxapi.com/oauth2/token', { method: 'POST', body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: rt, client_id: LINKED_APPS[app].key }) });
+  const j = await r.json(); if (!r.ok) { if (r.status === 400) store.del('sl_rt_' + app); return null; }
+  LTOK[app] = { t: j.access_token, exp: Date.now() + (j.expires_in - 120) * 1000 }; return j.access_token;
+}
+const baseName = p => String(p || '').split('/').pop();
+const fileNamesOf = list => (list || []).map(v => v.filePath || v.syncPath || v.path || v.relativePath).filter(Boolean).map(baseName);
+// Same shape the Mac app sends (see OtherApps.read in SlaylistApp.swift).
+function mapLinked(app, lib) {
+  if (app === 'demogod') return (lib.drafts || []).map(d => ({ id: d.id || '', title: d.title || '', artists: (d.sends || []).map(x => x.artist).filter(Boolean), files: fileNamesOf(d.versions), archived: !!d.isArchived }));
+  return (lib.songs || []).map(x => ({ id: x.id || '', title: x.title || '', artists: (x.artists && x.artists.length ? x.artists : (x.artist ? [x.artist] : [])), status: x.status || 'inProduction', demoId: x.demoId || '', files: fileNamesOf(x.versions) }));
+}
+async function readLinked() {
+  let changed = false;
+  for (const app of Object.keys(LINKED_APPS)) {
+    try {
+      const t = await linkToken(app); if (!t) { if (LINK[app]) { LINK[app] = null; changed = true; } continue; }
+      const r = await fetch('https://content.dropboxapi.com/2/files/download', { method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Dropbox-API-Arg': argHeader({ path: '/library.json' }) } });
+      if (!r.ok) continue;
+      LINK[app] = mapLinked(app, JSON.parse(await r.text())); LINK.at[app] = nowISO(); changed = true;
+    } catch (e) { console.warn('link', app, e); }
+  }
+  if (changed) rebuildNative();
+}
+let NATIVE_LOCAL = null;   // what the Mac app read from its own disk
+function rebuildNative() {
+  const L1 = NATIVE_LOCAL || {};
+  const demos = LINK.demogod || L1.demos, prodby = LINK.prodby || L1.prodby;
+  NATIVE_DATA = demos || prodby ? { demos: demos || [], prodby: prodby || [] } : null;
+  applyNative(); if (UI.tab === 'upload') refreshSuggest();
 }
 const argHeader = o => JSON.stringify(o).replace(/[\u007f-￿]/g, c => '\\u' + ('000' + c.charCodeAt(0).toString(16)).slice(-4));
 async function api(ep, body, retry) {
@@ -578,7 +648,12 @@ async function startAdmin() {
   const link = document.createElement('link'); link.rel = 'manifest'; link.href = 'manifest.webmanifest'; document.head.appendChild(link);
   const qs = new URLSearchParams(location.search);
   const app = $('#app');
-  if (qs.get('code')) {
+  const st = qs.get('state') || '';
+  if (st.startsWith('link-') && LINKED_APPS[st.slice(5)]) {
+    const la = st.slice(5);
+    history.replaceState(null, '', './?app');
+    if (qs.get('code')) { try { await finishLink(la, qs.get('code')); setTimeout(() => toast('מחובר ל-' + LINKED_APPS[la].name), 600); } catch (e) { setTimeout(() => toast('החיבור ל-' + LINKED_APPS[la].name + ' לא הצליח'), 600); } }
+  } else if (qs.get('code')) {
     app.innerHTML = '<div class="splash"><img src="icons/icon-192.png" alt=""><div class="sub">מתחבר ל-Dropbox…</div></div>';
     try { await finishLogin(qs.get('code')); }
     catch (e) { history.replaceState(null, '', './?app'); return showLogin('ההתחברות לא הצליחה. נסה שוב.'); }
@@ -588,7 +663,13 @@ async function startAdmin() {
   app.innerHTML = '<div class="splash"><img src="icons/icon-192.png" alt=""><div class="sub">טוען את הספרייה…</div></div>';
   try { await loadLib(); }
   catch (e) { if (!store.get('sl_refresh')) return showLogin('צריך להתחבר שוב ל-Dropbox.'); app.innerHTML = '<div class="splash"><div>לא הצלחתי לטעון מ-Dropbox</div><button class="btn sec" onclick="location.reload()">נסה שוב</button></div>'; return; }
-  window.slaylistNative = d => { NATIVE_DATA = d; applyNative(); if (UI.tab === 'upload') refreshSuggest(); };
+  window.slaylistNative = d => { NATIVE_LOCAL = d; rebuildNative(); };
+  // slaylist://song?prodby=<id> from PROD BY on the Mac: open that song.
+  window.slaylistOpenProdby = id => {
+    let s = L.songs.find(x => x.prodbyId === id);
+    if (!s && NATIVE_DATA) { const pb = (NATIVE_DATA.prodby || []).find(p => p.id === id); if (pb) s = findSongFor(pb.artists || [], pb.title); }
+    if (s && artistIdsOf(s).some(a => artistById(a))) openSong(s); else toast('השיר עוד לא ב-Slaylist');
+  };
   window.slaylistReceiveFile = (name, b64, created) => {
     try { const bin = atob(b64); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
       const f = new File([u8], name, { type: 'audio/mpeg' }); if (created) f.__created = created;
@@ -616,6 +697,7 @@ async function startAdmin() {
   try { const k = sessionStorage.getItem('sl_ui'); if (k) { sessionStorage.removeItem('sl_ui'); const o = JSON.parse(k); if (o.tab) UI.tab = o.tab; if (o.artist && artistById(o.artist)) UI.artist = o.artist; if (o.open) UI.open = o.open; } } catch (e) {}
   renderTabs(); render();
   fetchSpace();
+  readLinked();
   await producerSetup();
   // 1.5.0: artist pages get the new names (סקיצה 1, מיקס 2…) and the producer name once.
   // 1.6.0: songs ordered by version date.
@@ -624,6 +706,7 @@ async function startAdmin() {
   }
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState !== 'visible') return;
+    readLinked();
     try { const d = await dbxDownload(LIB_PATH); if (d && d.rev !== REV) { L = merge(Object.assign(emptyLib(), JSON.parse(d.text)), L); REV = d.rev; render(); } } catch (e) {}
   });
 }
@@ -634,13 +717,22 @@ async function producerSetup() {
   askText('השם שלך כמפיק', '', 'כך הוא יופיע לאמנים', async name => { L.producer = name; await save(); render(); }, 'הוא יופיע בראש העמודים שהאמנים רואים. אפשר לשנות בהגדרות.');
 }
 function settingsSheet() {
-  openSheet('<h3>הגדרות</h3><div class="field"><span>השם שלך כמפיק (מופיע לאמנים)</span><input class="in" id="askin" value="' + esc(L.producer || '') + '" dir="auto"></div>' +
+  const sheetHtml = () => '<h3>הגדרות</h3><div class="field"><span>השם שלך כמפיק (מופיע לאמנים)</span><input class="in" id="askin" value="' + esc(L.producer || '') + '" dir="auto"></div>' +
     '<div class="field"><span>מקום ב-Dropbox</span>' + spaceLine() + '</div>' +
-    '<div class="row"><button class="btn pri grow" data-s="ok">שמור</button><button class="btn sec" data-s="x">סגור</button></div><div class="small" style="text-align:center;margin-top:12px" dir="ltr">Slaylist v' + APP_VERSION + ' · by STUDIO MIRI</div>', async k => {
+    '<div class="field"><span>הצעות משירים ואמנים (קריאה בלבד)</span>' + Object.keys(LINKED_APPS).map(k => {
+      const on = !!store.get('sl_rt_' + k);
+      return '<div class="lnk"><span class="grow"><b dir="ltr">' + LINKED_APPS[k].name + '</b><div class="small">' + (on ? (LINK.at[k] ? 'מחובר · עודכן ' + fmtDate(LINK.at[k]) : 'מחובר') : (IS_MAC && NATIVE_LOCAL ? 'לא מחובר · עכשיו מהמק' : 'לא מחובר')) + '</div></span>' +
+        '<button class="btn sec" style="height:38px" data-s="' + (on ? 'unlink:' : 'link:') + k + '">' + (on ? 'נתק' : 'חבר') + '</button></div>';
+    }).join('') + '</div>' +
+    '<div class="row"><button class="btn pri grow" data-s="ok">שמור</button><button class="btn sec" data-s="x">סגור</button></div><div class="small" style="text-align:center;margin-top:12px" dir="ltr">Slaylist v' + APP_VERSION + ' · by STUDIO MIRI</div>';
+  const onKey = async k => {
+    if (k.startsWith('link:')) { location.href = await prepareLink(k.slice(5)); return; }
+    if (k.startsWith('unlink:')) { const app = k.slice(7); store.del('sl_rt_' + app); delete LTOK[app]; LINK[app] = null; delete LINK.at[app]; rebuildNative(); openSheet(sheetHtml(), onKey); return; }
     if (k !== 'ok') return closeSheet();
     const v = $('#askin').value.trim(); closeSheet();
     if (v && v !== L.producer) { L.producer = v; await save(); publishWithStatus(L.artists.filter(a => !a.revoked && a.code).map(a => a.id), 'השם עודכן'); }
-  });
+  };
+  openSheet(sheetHtml(), onKey);
   fetchSpace();
 }
 // iPhone home-screen app has no reload button: fresh library from Dropbox + newest app from GitHub, same screen.
@@ -823,10 +915,13 @@ function viewArtists() {
   const q = UI.q.trim().toLowerCase();
   let list = L.artists.filter(a => !!a.archived === UI.showArchive);
   if (q) list = list.filter(a => a.name.toLowerCase().includes(q) || songsOf(a.id).some(s => s.title.toLowerCase().includes(q) || (s.aliases || []).some(x => x.includes(q))));
-  list.sort((a, b) => artistUpdated(b).localeCompare(artistUpdated(a)));
+  const abc = store.get('sl_artistSort') === 'abc';
+  list.sort(abc ? (a, b) => a.name.localeCompare(b.name, 'he') : (a, b) => artistUpdated(b).localeCompare(artistUpdated(a)));
   let h = '<div class="wrap"><div class="row" style="margin-bottom:12px"><h1 class="grow" style="margin:0">' + (UI.showArchive ? 'ארכיון' : 'אמנים') + '</h1>' +
     refreshBtn() + '<button class="ib fill" data-a="newArtist" aria-label="אמן חדש" style="color:var(--on);font-size:26px">+</button></div>' +
-    '<input class="in" type="search" placeholder="חיפוש אמן או שיר" value="' + esc(UI.q) + '" data-i="q" aria-label="חיפוש"><div class="list" style="margin-top:6px">';
+    '<input class="in" type="search" placeholder="חיפוש אמן או שיר" value="' + esc(UI.q) + '" data-i="q" aria-label="חיפוש">' +
+    '<div class="seg sortseg" role="group" aria-label="מיון"><button class="' + (abc ? '' : 'on') + '" data-a="artistSort" data-id="recent">אחרונים</button><button class="' + (abc ? 'on' : '') + '" data-a="artistSort" data-id="abc">א-ב</button></div>' +
+    '<div class="list" style="margin-top:6px">';
   if (!list.length) h += '<div class="empty">' + (UI.showArchive ? 'הארכיון ריק' : (L.artists.length ? 'לא נמצא' : 'עוד אין אמנים. לחץ + או העלה גרסה ראשונה.')) + '</div>';
   list.forEach(a => {
     const ss = songsOf(a.id); const prod = ss.some(s => stageOf(s) === 'production');
@@ -1112,6 +1207,7 @@ function adminClick(e) {
     case 'toggleVArch': UI.varch[id] = !UI.varch[id]; render(); break;
     case 'settings': settingsSheet(); break;
     case 'refresh': refreshApp(); break;
+    case 'artistSort': store.set('sl_artistSort', id); render(); break;
     case 'openSong': openSong(songById(id)); break;
     case 'recentMore': UI.recentMax = (UI.recentMax || 30) + 30; render(); break;
     case 'recentSend': { const v = L.versions.find(x => x.id === id); const s = songById(v.songId); const items = artistShareItems(s);

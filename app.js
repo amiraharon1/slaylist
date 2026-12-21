@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 
-const APP_VERSION = '1.7.1';
+const APP_VERSION = '1.8.0';
 const CONFIG = {
   appKey: '2rimehxmkocy6rd',
   redirect: 'https://amiraharon1.github.io/slaylist/',
@@ -49,7 +49,7 @@ function readDateField(el, prevISO) {
 function fmtTime(s) { if (!isFinite(s)) return '0:00'; s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
 function initials(name) { const p = String(name || '').trim().split(/\s+/); return ((p[0] || '')[0] || '') + ((p[1] || '')[0] || ''); }
 // "מיקס 2": type first, then its number within that type. tn comes from tnOf() (admin) or the manifest (artist page).
-function verLabel(v) { if (v.private) return (TYPES[v.type] || '') + ' · פרטית'; const t = v.tn != null ? v.tn : (L && v.id ? tnOf(v) : v.n); return (TYPES[v.type] || '') + ' ' + t; }
+function verLabel(v) { if (v.private) return (TYPES[v.type] || '') + ' · פרטית'; if (v.priv) return TYPES[v.type] || ''; const t = v.tn != null ? v.tn : (L && v.id ? tnOf(v) : v.n); return (TYPES[v.type] || '') + ' ' + t; }
 function fileName(title, v) { return (title + ' - ' + verLabel(v)).replace(/[\/\\:*?"<>|]/g, '').trim() + '.mp3'; }
 function dayStr(iso) { const d = iso ? new Date(iso) : new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
 // A date picked in a date field: keep the original time if the day did not change, otherwise noon that day.
@@ -59,6 +59,8 @@ function dayToISO(day, prevISO) {
   const p = day.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2], 12).toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 // Like Dropbox: 1 GB = 1024³ bytes, 1 TB = 1024⁴ (so a 2 TB plan shows as 2 TB).
+// Round photo of the artist (from Instagram), or the initials when there is none.
+function avatarHtml(a, cls) { return a.photo ? '<span class="av photo ' + (cls || '') + '"><img src="' + a.photo + '" alt=""></span>' : '<span class="av ' + (cls || '') + '">' + esc(initials(a.name)) + '</span>'; }
 function fmtSize(b) {
   if (!isFinite(b) || b < 0) return '—';
   const T = 1024 ** 4, G = 1024 ** 3, M = 1024 ** 2, f = x => (Math.round(x * 10) / 10).toString();
@@ -304,7 +306,7 @@ function renderViewer() {
   const m = VM; let h = '<div class="wrap"><div class="head"><div class="top"><span class="brand" dir="ltr">Slaylist</span><span dir="ltr">' + esc(m.by || '') + '</span></div>';
   if (m.kind === 'artist') {
     const nv = m.songs.reduce((s, x) => s + x.versions.length, 0);
-    h += '<h1>' + esc(m.name) + '</h1><div class="sub">' + m.songs.length + (m.songs.length === 1 ? ' שיר' : ' שירים') + ' · ' + nv + (nv === 1 ? ' גרסה' : ' גרסאות') + '</div></div>';
+    h += (m.photo && /^data:image\/jpeg;base64,[\w+/=]+$/.test(m.photo) ? '<div class="vav"><img src="' + m.photo + '" alt=""></div>' : '') + '<h1>' + esc(m.name) + '</h1><div class="sub">' + m.songs.length + (m.songs.length === 1 ? ' שיר' : ' שירים') + ' · ' + nv + (nv === 1 ? ' גרסה' : ' גרסאות') + '</div></div>';
     if (!m.songs.length) h += '<div class="empty">עוד אין כאן שירים</div>';
     let fi = FOCUS ? m.songs.findIndex(x => x.id === FOCUS) : -1;
     if (fi > 0) { const f = m.songs.splice(fi, 1)[0]; m.songs.unshift(f); fi = 0; }
@@ -599,7 +601,7 @@ async function publishArtist(aid) {
     const others = artistNamesOf(s).filter(n => n !== a.name);
     songsOut.push(Object.assign({ id: s.id, title: s.title, code: s.noShare ? undefined : s.code, versions: vOut }, others.length ? { with: others } : {}));
   }
-  await writeManifest(a, { kind: 'artist', by: BY(), name: a.name, songs: songsOut });
+  await writeManifest(a, Object.assign({ kind: 'artist', by: BY(), name: a.name, songs: songsOut }, a.photo ? { photo: a.photo } : {}));
   await save();
 }
 const BY = () => (L && L.producer) || '';
@@ -622,14 +624,60 @@ async function revokeAll(a) {
   for (const id of others) await publishArtist(id);
 }
 
+// A private version gets its own link only when Amir shares it. Its page shows the type without a number.
+async function privateLink(v) {
+  const s = songById(v.songId); setSaving(true);
+  try {
+    if (!v.alink) { v.alink = await makeLink(v.path); v.audio = rawUrl(v.alink); touch(v); }
+    await writeManifest(v, { kind: 'version', by: BY(), title: s.title, artist: joinNames(artistNamesOf(s)), n: '', priv: true, type: v.type, date: v.date, audio: v.audio });
+    await save(); return v.code;
+  } finally { setSaving(false); }
+}
+async function verCode(v) { return v.private ? await privateLink(v) : v.code; }
+
+/* ---------- artist photo from Instagram (through the Worker) ---------- */
+const igHandle = t => { const m = String(t || '').trim().match(/(?:instagram\.com\/)?@?([A-Za-z0-9._]{1,30})\/?(?:\?.*)?$/); return m ? m[1].toLowerCase() : ''; };
+// Any image → a small round-ready square JPEG, kept in the library so it never breaks later.
+async function squareJpeg(blob, size) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = url; });
+    const s = Math.min(img.naturalWidth, img.naturalHeight); const c = document.createElement('canvas'); c.width = c.height = size;
+    c.getContext('2d').drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, size, size);
+    return c.toDataURL('image/jpeg', 0.82);
+  } finally { URL.revokeObjectURL(url); }
+}
+async function fetchIgPhoto(a, handle) {
+  setSaving(true);
+  try {
+    const r = await fetch(CONFIG.worker + '/ig/' + encodeURIComponent(handle));
+    if (!r.ok) throw new Error('ig ' + r.status);
+    a.photo = await squareJpeg(await r.blob(), 192); a.ig = handle; touch(a);
+  } catch (e) { setSaving(false); a.ig = handle; touch(a); await save(); photoFailed(a); return false; }
+  setSaving(false);
+  await save(); await publishWithStatus(a.id, 'התמונה עודכנה'); render(); return true;
+}
+function photoFailed(a) {
+  openSheet('<h3>לא הצלחתי להביא את התמונה מאינסטגרם</h3><p class="sub" style="margin:0 4px 14px">אולי החשבון פרטי, או שאינסטגרם חסם את הבקשה כרגע. אפשר לנסות שוב אחר כך, או לבחור תמונה מהגלריה.</p>' +
+    menuHtml([['retry', 'נסה שוב'], ['gallery', 'בחר תמונה מהגלריה']]) + '<button class="btn sec wide" data-s="x">סגור</button>', k => { closeSheet(); if (k === 'retry') fetchIgPhoto(a, a.ig); if (k === 'gallery') pickPhoto(a); });
+}
+function pickPhoto(a) {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
+  inp.onchange = async () => { const f = inp.files && inp.files[0]; if (!f) return; try { a.photo = await squareJpeg(f, 192); touch(a); await save(); await publishWithStatus(a.id, 'התמונה עודכנה'); render(); } catch (e) { toast('לא הצלחתי לקרוא את התמונה'); } };
+  inp.click();
+}
+function askInstagram(a) {
+  askText('שם משתמש באינסטגרם', a.ig ? '@' + a.ig : '', '@username', async t => { const h = igHandle(t); if (!h) { toast('שם המשתמש לא תקין'); return; } await fetchIgPhoto(a, h); }, 'התמונה של ' + a.name + ' תופיע אצלך ובעמוד שלו. אפשר גם להדביק קישור לפרופיל.');
+}
+
 /* ---------- private versions ---------- */
 // Private: only Amir sees it (not the artist, no links) and it is not counted in the numbering.
 async function setPrivate(vs, on) {
   const aids = new Set();
   for (const v of vs) {
     if (!!v.private === on) continue;
-    if (on) { await revokeRecord(v); await revokeLink(v.alink); v.alink = null; v.audio = null; v.private = true; }
-    else delete v.private;
+    // A link already sent keeps working; the version just leaves the artist page and the numbering.
+    if (on) v.private = true; else delete v.private;
     touch(v); const s = songById(v.songId); if (s) artistIdsOf(s).forEach(id => aids.add(id));
   }
   await save(); await publishWithStatus(Array.from(aids), on ? (vs.length > 1 ? vs.length + ' גרסאות הוסתרו מהאמן' : 'הגרסה פרטית עכשיו') : (vs.length > 1 ? vs.length + ' גרסאות גלויות לאמן' : 'הגרסה גלויה לאמן עכשיו'));
@@ -813,10 +861,10 @@ function viewDesktop() {
   if (q) arts = arts.filter(a => norm(a.name).includes(q) || songsOf(a.id).some(x => norm(x.title).includes(q)));
   arts.sort((a, b) => artistUpdated(b).localeCompare(artistUpdated(a)));
   const prodCount = L.songs.filter(x => stageOf(x) === 'production').length;
-  const sideItem = (act, id, label, count, on, dot) => '<button class="sb' + (on ? ' on' : '') + '" data-a="' + act + '" data-id="' + esc(id) + '"><span class="grow">' + esc(label) + '</span>' + (dot ? '<span class="dot"></span>' : '') + (count !== '' ? '<span class="cnt">' + count + '</span>' : '') + '</button>';
+  const sideItem = (act, id, label, count, on, dot, av) => '<button class="sb' + (on ? ' on' : '') + '" data-a="' + act + '" data-id="' + esc(id) + '">' + (av || '') + '<span class="grow">' + esc(label) + '</span>' + (dot ? '<span class="dot"></span>' : '') + (count !== '' ? '<span class="cnt">' + count + '</span>' : '') + '</button>';
   let side = '<nav class="side"><div class="sh">שירים</div>' + sideItem('dview', 'recent', 'אחרונים', '', UI.dview === 'recent') + sideItem('dview', 'all', 'כל השירים', L.songs.length, UI.dview === 'all') + sideItem('dview', 'prod', 'בהפקה', prodCount, UI.dview === 'prod') +
     '<div class="sh">' + (UI.showArchive ? 'ארכיון' : 'אמנים') + '</div>' +
-    arts.map(a => sideItem('dartist', a.id, a.name, songsOf(a.id).length, UI.dview === 'artist' && UI.artist === a.id, songsOf(a.id).some(x => stageOf(x) === 'production'))).join('') +
+    arts.map(a => sideItem('dartist', a.id, a.name, songsOf(a.id).length, UI.dview === 'artist' && UI.artist === a.id, songsOf(a.id).some(x => stageOf(x) === 'production'), a.photo ? avatarHtml(a, 'mini') : '')).join('') +
     (UI.showArchive ? '' : '<button class="sb" data-a="newArtist" style="color:var(--acc2)">+ אמן חדש</button>') +
     '<div class="sh">עוד</div>' + sideItem('toggleArchive', '', UI.showArchive ? 'חזרה לאמנים' : 'ארכיון', '', false) + sideItem('settings', '', 'הגדרות', '', false) +
     '<div style="margin-top:auto;padding:8px">' + spaceLine() + '<div class="small" dir="ltr">Slaylist v' + APP_VERSION + '</div></div></nav>';
@@ -851,15 +899,15 @@ function viewSongDetail(s, art) {
   let h = '<div class="dhead"><div class="row"><span style="font-size:24px;font-weight:700">' + esc(s.title) + '</span>' + (stageOf(s) === 'production' ? '<span class="chip gold">בהפקה</span>' : '<span class="chip">סקיצה</span>') +
     '<span class="grow"></span><button class="mbtn" data-a="songMenu" data-id="' + s.id + '" aria-label="אפשרויות שיר">' + IC.more + '</button></div>' +
     '<div class="small" style="font-size:13px">' + esc(joinNames(artistNamesOf(s))) + ' · ' + vs.length + (vs.length === 1 ? ' גרסה' : ' גרסאות') + ' · עודכן ' + esc(fmtDate(songUpdated(s))) + ' · ' + (s.noShare ? 'שיתוף כבוי' : 'שיתוף מותר') + '</div></div>';
-  h += '<div class="vtable"><div class="vth"><span style="width:26px"></span><span style="width:84px">גרסה</span><span style="width:56px">תאריך</span><span class="grow">הערות</span><span style="width:52px"></span><span style="width:28px"></span></div>';
+  h += '<div class="vtable"><div class="vth"><span style="width:26px"></span><span style="width:118px">גרסה</span><span style="width:56px">תאריך</span><span class="grow">הערות</span><span style="width:52px"></span><span style="width:28px"></span></div>';
   const row = v => {
     const nn = (v.notes || []).length; const last = nn ? v.notes[nn - 1].text : '';
     return '<div class="vtr' + (UI.sel.includes(v.id) ? ' sel' : '') + (v.archived ? ' arch' : '') + (v.private ? ' priv' : '') + '" data-pkey="a:' + v.id + '" data-a="dver" data-id="' + v.id + '">' +
       '<button class="pbtn" data-playbtn data-a="play" data-id="' + v.id + '" aria-label="נגן">' + IC.play + '</button>' +
-      '<span style="width:84px;font-weight:600;color:' + (v.type === 'mix' || v.type === 'master' ? 'var(--acc2)' : 'var(--ink)') + '">' + esc(verLabel(v)) + '</span>' +
+      '<span style="width:118px;font-weight:600;color:' + (v.type === 'mix' || v.type === 'master' ? 'var(--acc2)' : 'var(--ink)') + '">' + (v.private ? '<span class="lock">' + IC.lock + '</span>' : '') + esc(verLabel(v)) + '</span>' +
       '<span style="width:56px;color:var(--mut)">' + esc(fmtDate(v.date)) + '</span><span class="grow" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#B8B8B8">' + esc(last) + '</span>' +
       '<button style="width:52px;color:var(--mut);text-align:right" data-a="verEdit" data-id="' + v.id + '" aria-label="עריכה והערות">' + (nn || '') + ' ✎</button>' +
-      (v.archived || v.private ? '<span style="width:28px">' + (v.private ? IC.lock : '') + '</span>' : '<button class="pbtn sq" data-a="verMenu" data-id="' + v.id + '" aria-label="שתף או הורד">' + IC.share + '</button>') + '</div>';
+      (v.archived ? '<span style="width:28px"></span>' : '<button class="pbtn sq" data-a="verMenu" data-id="' + v.id + '" aria-label="שתף או הורד">' + IC.share + '</button>') + '</div>';
   };
   h += vs.map(row).join('');
   if (arch.length) {
@@ -900,7 +948,7 @@ function adminContext(e) {
   if (vs.length === 1) {
     const v = vs[0];
     items.push(['play', 'נגן']);
-    if (v.code && !v.archived && !v.private) { items.push(['copy', 'העתק קישור']); items.push(['send', 'שלח קישור']); items.push(['alt', 'העתק קישור חלופי']); }
+    if ((v.code || v.private) && !v.archived) { items.push(['copy', 'העתק קישור']); items.push(['send', 'שלח קישור']); items.push(['alt', 'העתק קישור חלופי']); }
     items.push(['dl', 'הורד MP3']); items.push(['edit', 'ערוך…']); items.push('-');
   }
   const act = vs.filter(v => !v.archived), arc = vs.filter(v => v.archived);
@@ -913,8 +961,10 @@ function adminContext(e) {
   openCtx(e.clientX, e.clientY, items, async k => {
     const v = vs[0], s = songById(v.songId);
     if (k === 'play') playVersion(v);
-    if (k === 'copy') copyText(verPageLink(v.code)); if (k === 'send') shareLink(verPageLink(v.code));
-    if (k === 'alt') copyText(altLink(v.code), ALT_MSG);
+    if (k === 'copy' || k === 'send' || k === 'alt') {
+      let c; try { c = await verCode(v); } catch (x) { toast('לא הצלחתי ליצור קישור'); return; }
+      if (k === 'copy') copyText(verPageLink(c)); if (k === 'send') shareLink(verPageLink(c)); if (k === 'alt') copyText(altLink(c), ALT_MSG);
+    }
     if (k === 'priv') { await setPrivate(pub, true); render(); }
     if (k === 'unpriv') { await setPrivate(prv, false); render(); }
     if (k === 'dl') { try { downloadMp3(await tempLink(v.path), fileName(s.title, v)); } catch (x) { toast('ההורדה לא הצליחה'); } }
@@ -961,7 +1011,7 @@ function viewArtists() {
   if (!list.length) h += '<div class="empty">' + (UI.showArchive ? 'הארכיון ריק' : (L.artists.length ? 'לא נמצא' : 'עוד אין אמנים. לחץ + או העלה גרסה ראשונה.')) + '</div>';
   list.forEach(a => {
     const ss = songsOf(a.id); const prod = ss.some(s => stageOf(s) === 'production');
-    h += '<button class="item" data-a="openArtist" data-id="' + a.id + '"><span class="av">' + esc(initials(a.name)) + '</span><span class="grow"><span style="display:block;font-size:17px;font-weight:700">' + esc(a.name) + '</span><span class="small">' + ss.length + (ss.length === 1 ? ' שיר' : ' שירים') + ' · ' + esc(fmtDate(artistUpdated(a)) || '—') + (a.revoked ? ' · אין קישור פעיל' : '') + '</span></span>' + (prod ? '<span class="chip gold">בהפקה</span>' : '') + '</button>';
+    h += '<button class="item" data-a="openArtist" data-id="' + a.id + '">' + avatarHtml(a) + '<span class="grow"><span style="display:block;font-size:17px;font-weight:700">' + esc(a.name) + '</span><span class="small">' + ss.length + (ss.length === 1 ? ' שיר' : ' שירים') + ' · ' + esc(fmtDate(artistUpdated(a)) || '—') + (a.revoked ? ' · אין קישור פעיל' : '') + '</span></span>' + (prod ? '<span class="chip gold">בהפקה</span>' : '') + '</button>';
   });
   h += '</div><div class="row" style="justify-content:center;margin-top:18px"><button class="btn sec" data-a="toggleArchive">' + (UI.showArchive ? 'חזרה לאמנים' : 'ארכיון') + '</button><button class="btn sec" data-a="settings">הגדרות</button></div><div style="text-align:center;margin-top:14px">' + spaceLine() + '</div><div class="small" style="text-align:center;margin-top:6px" dir="ltr">Slaylist v' + APP_VERSION + ' · by STUDIO MIRI</div></div>';
   return h;
@@ -971,7 +1021,7 @@ function viewArtists() {
 function viewArtist() {
   const a = artistById(UI.artist); const songs = sortedSongs(a.id);
   if (UI.open[a.id] === undefined && songs[0]) UI.open = Object.assign(UI.open, { [songs[0].id]: true, [a.id]: true });
-  let h = '<div class="wrap"><div class="head"><button data-a="back" style="color:var(--acc);font-size:15px;height:36px">‹ אמנים</button><div class="row"><h1 class="grow" style="margin:4px 0">' + esc(a.name) + '</h1>' + refreshBtn() + '<button class="ib round" data-a="artistMenu" aria-label="אפשרויות אמן" style="color:var(--ink)">' + IC.more + '</button></div>' +
+  let h = '<div class="wrap"><div class="head"><button data-a="back" style="color:var(--acc);font-size:15px;height:36px">‹ אמנים</button><div class="row">' + (a.photo ? avatarHtml(a, 'big') : '') + '<h1 class="grow" style="margin:4px 0">' + esc(a.name) + '</h1>' + refreshBtn() + '<button class="ib round" data-a="artistMenu" aria-label="אפשרויות אמן" style="color:var(--ink)">' + IC.more + '</button></div>' +
     '<div class="sub">' + (a.revoked ? 'אין קישור פעיל · אפשר ליצור חדש מהתפריט' : songs.length + (songs.length === 1 ? ' שיר' : ' שירים')) + '</div></div>';
   if (!songs.length) h += '<div class="empty">עוד אין שירים.<br><button class="btn pri" data-a="uploadFor" style="margin-top:12px">העלה גרסה ראשונה</button></div>';
   songs.forEach(s => {
@@ -987,7 +1037,7 @@ function viewArtist() {
       h += '<div class="ver' + (v.archived ? ' arch' : '') + (v.private ? ' priv' : '') + '" data-pkey="a:' + v.id + '"><div class="row"><button class="ib round" data-playbtn data-a="play" data-id="' + v.id + '" aria-label="נגן">' + IC.play + '</button>' +
         '<div class="grow"><div class="lbl">' + (v.private ? '<span class="lock">' + IC.lock + '</span>' : '') + esc(verLabel(v)) + '</div><div class="meta">' + esc(fmtDate(v.date)) + (last ? ' · ' + esc(last.text.slice(0, 60)) : '') + '</div></div>' +
         '<button class="ib" data-a="verEdit" data-id="' + v.id + '" aria-label="הערות ועריכה" style="color:var(--mut);gap:3px;width:auto;padding:0 8px">' + IC.note + (nn ? '<span style="font-size:13px">' + nn + '</span>' : '') + '</button>' +
-        (v.archived || v.private ? '' : '<button class="ib" data-a="verMenu" data-id="' + v.id + '" aria-label="שתף או הורד" style="border:1px solid var(--line)">' + IC.share + '</button>') + '</div></div>';
+        (v.archived ? '' : '<button class="ib" data-a="verMenu" data-id="' + v.id + '" aria-label="שתף או הורד" style="border:1px solid var(--line)">' + IC.share + '</button>') + '</div></div>';
     });
     if (arch.length) h += '<button class="small archtog" data-a="toggleVArch" data-id="' + s.id + '">' + (UI.varch[s.id] ? 'הסתר ארכיון' : (arch.length === 1 ? 'גרסה אחת בארכיון' : arch.length + ' גרסאות בארכיון')) + '</button>';
     h += '</div></section>';
@@ -1006,7 +1056,7 @@ function viewRecent() {
     const s = songById(v.songId);
     return '<div class="ver recent' + (v.private ? ' priv' : '') + '" data-pkey="a:' + v.id + '"><div class="row"><button class="ib round" data-playbtn data-a="play" data-id="' + v.id + '" aria-label="נגן">' + IC.play + '</button>' +
       '<button class="grow" data-a="openSong" data-id="' + s.id + '" style="text-align:right"><div class="lbl">' + (v.private ? '<span class="lock">' + IC.lock + '</span>' : '') + esc(s.title) + ' · ' + esc(verLabel(v)) + '</div><div class="meta">' + esc(joinNames(artistNamesOf(s))) + ' · ' + esc(fmtDate(v.date)) + '</div></button>' +
-      (!v.private && artistShareItems(s).length ? '<button class="ib" data-a="recentSend" data-id="' + v.id + '" aria-label="שלח לאמן" style="border:1px solid var(--line)">' + IC.share + '</button>' : '') + '</div></div>';
+      (v.private || artistShareItems(s).length ? '<button class="ib" data-a="recentSend" data-id="' + v.id + '" aria-label="שלח לאמן" style="border:1px solid var(--line)">' + IC.share + '</button>' : '') + '</div></div>';
   }).join('') + '</div>';
   if (all.length > max) h += '<div style="text-align:center;margin-top:14px"><button class="btn sec" data-a="recentMore">הצג עוד</button></div>';
   return h + '</div>';
@@ -1251,14 +1301,18 @@ function adminClick(e) {
     case 'artistSort': store.set('sl_artistSort', id); render(); break;
     case 'openSong': openSong(songById(id)); break;
     case 'recentMore': UI.recentMax = (UI.recentMax || 30) + 30; render(); break;
-    case 'recentSend': { const v = L.versions.find(x => x.id === id); const s = songById(v.songId); const items = artistShareItems(s);
+    case 'recentSend': { const v = L.versions.find(x => x.id === id); if (v.private) { versionMenu(v); break; } const s = songById(v.songId); const items = artistShareItems(s);
       openSheet('<h3>' + esc(s.title + ' · ' + verLabel(v)) + '</h3>' + menuHtml(items), k => { closeSheet(); handleArtistShare(k, s); }); break; }
     case 'dcancel': UI.up = null; UI.queue = []; UI.tab = 'artist'; render(); break;
     case 'dnoteAdd': { const v = L.versions.find(x => x.id === UI.ver); const t = ($('#dnote') || {}).value; if (!v || !t || !t.trim()) break; const s = songById(v.songId); v.notes = (v.notes || []).concat({ id: rid(8), date: nowISO(), text: t.trim() }); touch(v); render(); publishWithStatus(artistIdsOf(s), 'ההערה נוספה').then(render); break; }
     case 'dnoteDel': { const v = L.versions.find(x => (x.notes || []).some(n => n.id === id)); if (!v) break; const s = songById(v.songId); v.notes = v.notes.filter(n => n.id !== id); touch(v); render(); publishWithStatus(artistIdsOf(s)).then(render); break; }
     case 'back': go('artists', null); break;
     case 'toggleArchive': UI.showArchive = !UI.showArchive; render(); break;
-    case 'newArtist': askText('אמן חדש', '', 'שם האמן', async name => { L.artists.push(touch({ id: rid(10), name, createdAt: nowISO() })); await save(); render(); }); break;
+    case 'newArtist': askText('אמן חדש', '', 'שם האמן', async name => {
+      const a = touch({ id: rid(10), name, createdAt: nowISO() }); L.artists.push(a); await save(); render();
+      setTimeout(() => openSheet('<h3>תמונה ל' + esc(name) + '?</h3><p class="sub" style="margin:0 4px 14px">אפשר להביא את תמונת הפרופיל שלו מאינסטגרם. אפשר גם אחר כך, מהתפריט ⋯ של האמן.</p>' +
+        menuHtml([['ig', 'הכנס שם משתמש באינסטגרם']]) + '<button class="btn sec wide" data-s="x">לא עכשיו</button>', k => { closeSheet(); if (k === 'ig') askInstagram(a); }), 300);
+    }); break;
     case 'toggleSong': UI.open[id] = !UI.open[id]; render(); break;
     case 'play': playVersion(L.versions.find(x => x.id === id)); break;
     case 'verMenu': versionMenu(L.versions.find(x => x.id === id)); break;
@@ -1287,12 +1341,16 @@ function confirmSheet(title, text, btn, cb) {
 }
 function versionMenu(v) {
   const s = songById(v.songId); const items = [];
-  if (v.code && !v.private) { items.push(['copy', 'העתק קישור', IC.copy]); items.push(['send', 'שלח קישור', IC.share]); items.push(['alt', 'העתק קישור חלופי', IC.link]); }
+  if (v.code || v.private) { items.push(['copy', 'העתק קישור', IC.copy]); items.push(['send', 'שלח קישור', IC.share]); items.push(['alt', 'העתק קישור חלופי', IC.link]); }
   items.push(['dl', 'הורד MP3', IC.down]);
+  if (v.code) items.push(['revokev', 'בטל את הקישור לגרסה', '', true]);
   openSheet('<h3>' + esc(s.title + ' · ' + verLabel(v)) + '</h3>' + menuHtml(items), async k => {
     closeSheet();
-    if (k === 'copy') copyText(verPageLink(v.code)); if (k === 'send') shareLink(verPageLink(v.code));
-    if (k === 'alt') copyText(altLink(v.code), ALT_MSG);
+    if (k === 'copy' || k === 'send' || k === 'alt') {
+      let c; try { c = await verCode(v); } catch (e) { toast('לא הצלחתי ליצור קישור'); return; }
+      if (k === 'copy') copyText(verPageLink(c)); if (k === 'send') shareLink(verPageLink(c)); if (k === 'alt') copyText(altLink(c), ALT_MSG);
+    }
+    if (k === 'revokev') confirmSheet('לבטל את הקישור ל' + verLabel(v) + '?', 'מי שקיבל אותו לא יוכל יותר להאזין.' + (v.private ? '' : ' ייווצר קישור חדש לגרסה.'), 'בטל קישור', async () => { await revokeRecord(v); if (v.private) await save(); else await publishWithStatus(artistIdsOf(s)); toast('הקישור בוטל'); render(); });
     if (k === 'dl') { try { downloadMp3(await tempLink(v.path), fileName(s.title, v)); } catch (e) { toast('ההורדה לא הצליחה'); } }
   });
 }
@@ -1359,6 +1417,10 @@ function artistMenu(a) {
   const items = [];
   if (!a.revoked && a.code) { items.push(['copy', 'העתק קישור', IC.copy]); items.push(['send', 'שלח קישור', IC.share]); items.push(['alt', 'העתק קישור חלופי', IC.link]); }
   if (!a.revoked && a.code) items.push(['links', 'קישורים', IC.link]);
+  items.push(['ig', a.ig ? 'תמונה מאינסטגרם (@' + a.ig + ')' : 'תמונה מאינסטגרם']);
+  if (a.ig) items.push(['igrefresh', 'רענן תמונה']);
+  items.push(['gallery', 'בחר תמונה מהגלריה']);
+  if (a.photo) items.push(['nophoto', 'הסר תמונה']);
   items.push(['rename', 'ערוך שם']);
   if (!a.revoked && a.code) items.push(['replace', 'החלף קישור']);
   if (a.revoked || !a.code) items.push(['newlink', 'צור קישור חדש']);
@@ -1370,6 +1432,10 @@ function artistMenu(a) {
     if (k === 'copy') copyText(pageLink(a.code)); if (k === 'send') shareLink(pageLink(a.code));
     if (k === 'alt') copyText(altLink(a.code), ALT_MSG);
     if (k === 'links') artistLinksSheet(a);
+    if (k === 'ig') askInstagram(a);
+    if (k === 'igrefresh') fetchIgPhoto(a, a.ig);
+    if (k === 'gallery') pickPhoto(a);
+    if (k === 'nophoto') { delete a.photo; delete a.ig; touch(a); await save(); await publishWithStatus(a.id, 'התמונה הוסרה'); render(); }
     if (k === 'rename') askText('שם האמן', a.name, '', async t => { a.name = t; touch(a); await publishWithStatus(a.id, 'השם עודכן'); render(); });
     if (k === 'replace') confirmSheet('להחליף את הקישור של ' + a.name + '?', 'הקישור הישן יפסיק לעבוד. קישורים לשירים ולגרסאות ימשיכו לעבוד.', 'החלף קישור', async () => { await revokeRecord(a); await publishWithStatus(a.id, 'נוצר קישור חדש'); render(); });
     if (k === 'newlink') { a.revoked = false; touch(a); await publishWithStatus(a.id, 'נוצר קישור חדש'); render(); }

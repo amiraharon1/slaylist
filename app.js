@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 
-const APP_VERSION = '1.8.3';
+const APP_VERSION = '1.8.4';
 const CONFIG = {
   appKey: '2rimehxmkocy6rd',
   redirect: 'https://amiraharon1.github.io/slaylist/',
@@ -597,8 +597,8 @@ async function publishArtist(aid) {
       if (v.private) continue;   // only Amir sees private versions
       if (!v.alink) { v.alink = await makeLink(v.path); v.audio = rawUrl(v.alink); touch(v); }
       const tn = tnOf(v);
-      if (!s.noShare) await writeManifest(v, { kind: 'version', by: BY(), title: s.title, artist: joinNames(artistNamesOf(s)), n: v.n, tn, type: v.type, date: v.date, audio: v.audio });
-      vOut.push({ n: v.n, tn, type: v.type, date: v.date, audio: v.audio, code: s.noShare ? undefined : v.code, notes: (v.notes || []).map(n => ({ date: n.date, text: n.text })) });
+      if (!s.noShare) await writeManifest(v, { kind: 'version', by: BY(), title: s.title, artist: joinNames(artistNamesOf(s)), n: v.n, tn, type: v.type, date: v.date, audio: audioOut(v) });
+      vOut.push({ n: v.n, tn, type: v.type, date: v.date, audio: audioOut(v), code: s.noShare ? undefined : v.code, notes: (v.notes || []).map(n => ({ date: n.date, text: n.text })) });
     }
     if (!vOut.length) continue;   // every version archived: the song is hidden from the artist
     if (!s.noShare) await writeManifest(s, { kind: 'song', by: BY(), title: s.title, artist: joinNames(artistNamesOf(s)), versions: vOut.map(x => ({ n: x.n, tn: x.tn, type: x.type, date: x.date, audio: x.audio })) });
@@ -633,7 +633,7 @@ async function privateLink(v) {
   const s = songById(v.songId); setSaving(true);
   try {
     if (!v.alink) { v.alink = await makeLink(v.path); v.audio = rawUrl(v.alink); touch(v); }
-    await writeManifest(v, { kind: 'version', by: BY(), title: s.title, artist: joinNames(artistNamesOf(s)), n: '', priv: true, type: v.type, date: v.date, audio: v.audio });
+    await writeManifest(v, { kind: 'version', by: BY(), title: s.title, artist: joinNames(artistNamesOf(s)), n: '', priv: true, type: v.type, date: v.date, audio: audioOut(v) });
     await save(); return v.code;
   } finally { setSaving(false); }
 }
@@ -750,6 +750,36 @@ function pickPhoto(a) {
 }
 function askInstagram(a) {
   askText('שם משתמש באינסטגרם', a.ig ? '@' + a.ig : '', '@username', async t => { const h = igHandle(t); if (!h) { toast('שם המשתמש לא תקין'); return; } await fetchIgPhoto(a, h); }, 'התמונה של ' + a.name + ' תופיע אצלך ובעמוד שלו. אפשר גם להדביק קישור לפרופיל.');
+}
+
+/* ---------- replace a version's file ---------- */
+// The audio link the artist gets. After a file is replaced, r=… makes browsers fetch the new file
+// instead of a cached copy; the shared link itself stays the same.
+const audioOut = v => v.audio && v.rv ? v.audio + (v.audio.includes('?') ? '&' : '?') + 'r=' + v.rv : v.audio;
+function askReplace(v, file) {
+  const s = songById(v.songId);
+  const go = f => confirmSheet('להחליף את הקובץ של ' + s.title + ' · ' + verLabel(v) + '?', 'הקובץ החדש: ' + f.name + '. הקישורים, ההערות והתאריך נשארים. מי שיש לו קישור ישמע את הקובץ החדש.', 'החלף קובץ', () => replaceFile(v, f));
+  if (file) return go(file);
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'audio/mpeg,.mp3';
+  inp.onchange = () => { const f = inp.files && inp.files[0]; if (f) go(f); };
+  inp.click();
+}
+async function replaceFile(v, file) {
+  if (!/\.mp3$/i.test(file.name) && file.type !== 'audio/mpeg') { toast('רק קובץ MP3'); return; }
+  const s = songById(v.songId);
+  openSheet('<h3>מחליף את הקובץ…</h3><div class="progress"><b id="rbar" style="width:0%"></b></div><div class="small" id="rpct" style="text-align:center;margin-top:8px">0%</div>', () => {});
+  try {
+    // Same path, overwrite: the file keeps its Dropbox id, so every shared link keeps working.
+    await dbxUpload(v.path, file, 'overwrite', p => { const b = $('#rbar'), t = $('#rpct'); if (b) b.style.width = Math.round(p * 100) + '%'; if (t) t.textContent = Math.round(p * 100) + '%'; });
+  } catch (e) { closeSheet(); toast(isSpaceErr(e) ? SPACE_MSG : 'ההחלפה לא הצליחה. הקובץ הקודם נשאר'); return; }
+  v.size = file.size; v.origName = file.name; v.replacedAt = nowISO(); v.rv = Date.now().toString(36); touch(v);
+  delete TL[v.path]; delete DUR['a:' + v.id];
+  const it = POOL.get('a:' + v.id); if (it) { if (P.key === 'a:' + v.id) { audio.pause(); P.key = null; renderPlayer(); } it.el.removeAttribute('src'); POOL.delete('a:' + v.id); }
+  closeSheet();
+  await save();
+  if (v.private) { if (v.code) try { await privateLink(v); } catch (e) {} }
+  else await publishWithStatus(artistIdsOf(s));
+  fetchSpace(); toast('הקובץ הוחלף. הקישורים לא השתנו'); render();
 }
 
 /* ---------- private versions ---------- */
@@ -1034,7 +1064,7 @@ function adminContext(e) {
     const v = vs[0];
     items.push(['play', 'נגן']);
     if ((v.code || v.private) && !v.archived) { items.push(['copy', 'העתק קישור']); items.push(['send', 'שלח קישור']); items.push(['alt', 'העתק קישור חלופי']); }
-    items.push(['dl', 'הורד MP3']); items.push(['edit', 'ערוך…']); items.push('-');
+    items.push(['dl', 'הורד MP3']); items.push(['replace', 'החלף קובץ…']); items.push(['edit', 'ערוך…']); items.push('-');
   }
   const act = vs.filter(v => !v.archived), arc = vs.filter(v => v.archived);
   if (act.length) items.push(['arch', act.length > 1 ? 'העבר ' + act.length + ' גרסאות לארכיון' : 'העבר לארכיון']);
@@ -1054,6 +1084,7 @@ function adminContext(e) {
     if (k === 'unpriv') { await setPrivate(prv, false); render(); }
     if (k === 'dl') { try { downloadMp3(await tempLink(v.path), fileName(s.title, v)); } catch (x) { toast('ההורדה לא הצליחה'); } }
     if (k === 'edit') versionSheet(v);
+    if (k === 'replace') askReplace(v);
     if (k === 'arch') { await archiveVersions(act, true); render(); }
     if (k === 'unarch') { await archiveVersions(arc, false); render(); }
     if (k === 'del') confirmSheet(vs.length > 1 ? 'למחוק ' + vs.length + ' גרסאות?' : 'למחוק את ' + verLabel(v) + '?', 'הקבצים יימחקו מ-Dropbox והגרסאות ייעלמו גם אצל האמן. אפשר במקום זה להעביר לארכיון.', 'מחק', async () => { await deleteVersions(vs); UI.sel = []; render(); });
@@ -1344,10 +1375,20 @@ function setupDrop() {
   let n = 0;
   window.addEventListener('dragenter', e => { e.preventDefault(); n++; document.body.style.outline = '3px dashed var(--acc)'; document.body.style.outlineOffset = '-6px'; });
   window.addEventListener('dragleave', () => { if (--n <= 0) { n = 0; document.body.style.outline = ''; } });
-  window.addEventListener('dragover', e => e.preventDefault());
+  window.addEventListener('dragover', e => {
+    e.preventDefault();
+    // Highlight the version row a file would replace.
+    const row = e.target && e.target.closest && e.target.closest('.vtr[data-a="dver"]');
+    document.querySelectorAll('.vtr.dropon').forEach(r => { if (r !== row) r.classList.remove('dropon'); });
+    if (row) row.classList.add('dropon');
+  });
+  ['dragleave', 'drop'].forEach(ev => window.addEventListener(ev, () => document.querySelectorAll('.vtr.dropon').forEach(r => r.classList.remove('dropon'))));
   window.addEventListener('drop', e => {
     e.preventDefault(); n = 0; document.body.style.outline = '';
     const fs = e.dataTransfer && e.dataTransfer.files; if (!fs || !fs.length) return;
+    // One MP3 dropped on a version row: replace that version's file instead of uploading a new version.
+    const row = e.target && e.target.closest && e.target.closest('.vtr[data-a="dver"]');
+    if (row && fs.length === 1) { const v = L.versions.find(x => x.id === row.dataset.id); if (v) { askReplace(v, fs[0]); return; } }
     if (NATIVE) post({ action: 'dropDates' });   // the Mac app answers with the files' real creation dates
     queueFiles(fs);
   });
@@ -1449,8 +1490,9 @@ function versionSheet(v) {
     '<div class="field"><span>סוג</span><div class="seg">' + TYPE_ORDER.map(t => '<button class="' + (v.type === t ? 'on' : '') + '" data-s="type:' + t + '">' + TYPES[t] + '</button>').join('') + '</div></div>' +
     '<div class="field"><span>תאריך</span>' + dateField('id="vdate"', v.date) + '</div>' +
     '<div class="field"><span>הערות · ציבורי</span>' + (notes || '<div class="small" style="padding:4px">אין הערות</div>') + '<textarea class="in" id="newnote" placeholder="הערה חדשה"></textarea><button class="btn sec" data-s="addnote" style="margin-top:8px">הוסף הערה</button></div>' +
-    menuHtml([['arch', v.archived ? 'החזר מהארכיון' : 'העבר לארכיון'], ['delver', 'מחק גרסה', '', true]]) + '<button class="btn sec wide" data-s="x">סגור</button>', async k => {
+    menuHtml([['replace', 'החלף קובץ…'], ['arch', v.archived ? 'החזר מהארכיון' : 'העבר לארכיון'], ['delver', 'מחק גרסה', '', true]]) + '<button class="btn sec wide" data-s="x">סגור</button>', async k => {
       if (k === 'x') return closeSheet();
+      if (k === 'replace') { closeSheet(); return askReplace(v); }
       if (k.startsWith('type:')) { v.type = k.slice(5); touch(v); versionSheet(v); render(); await publishWithStatus(artistIdsOf(s)); render(); return; }
       if (k === 'addnote') { const t = $('#newnote').value.trim(); if (!t) return; v.notes = (v.notes || []).concat({ id: rid(8), date: nowISO(), text: t }); touch(v); versionSheet(v); await publishWithStatus(artistIdsOf(s), 'ההערה נוספה'); render(); return; }
       if (k.startsWith('delnote:')) { const nid = k.slice(8); v.notes = (v.notes || []).filter(n => n.id !== nid); touch(v); versionSheet(v); await publishWithStatus(artistIdsOf(s)); render(); return; }

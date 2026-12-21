@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 
-const APP_VERSION = '1.8.1';
+const APP_VERSION = '1.8.2';
 const CONFIG = {
   appKey: '2rimehxmkocy6rd',
   redirect: 'https://amiraharon1.github.io/slaylist/',
@@ -306,7 +306,9 @@ function renderViewer() {
   const m = VM; let h = '<div class="wrap"><div class="head"><div class="top"><span class="brand" dir="ltr">Slaylist</span><span dir="ltr">' + esc(m.by || '') + '</span></div>';
   if (m.kind === 'artist') {
     const nv = m.songs.reduce((s, x) => s + x.versions.length, 0);
-    h += (m.photo && /^data:image\/jpeg;base64,[\w+/=]+$/.test(m.photo) ? '<div class="vav"><img src="' + m.photo + '" alt=""></div>' : '') + '<h1>' + esc(m.name) + '</h1><div class="sub">' + m.songs.length + (m.songs.length === 1 ? ' שיר' : ' שירים') + ' · ' + nv + (nv === 1 ? ' גרסה' : ' גרסאות') + '</div></div>';
+    const ph = m.photo && /^data:image\/jpeg;base64,[\w+/=]+$/.test(m.photo);
+    // Photo and name on one row (photo on the right).
+    h += '<div class="vhead">' + (ph ? '<div class="vav"><img src="' + m.photo + '" alt=""></div>' : '') + '<div class="grow"><h1>' + esc(m.name) + '</h1><div class="sub">' + m.songs.length + (m.songs.length === 1 ? ' שיר' : ' שירים') + ' · ' + nv + (nv === 1 ? ' גרסה' : ' גרסאות') + '</div></div></div></div>';
     if (!m.songs.length) h += '<div class="empty">עוד אין כאן שירים</div>';
     let fi = FOCUS ? m.songs.findIndex(x => x.id === FOCUS) : -1;
     if (fi > 0) { const f = m.songs.splice(fi, 1)[0]; m.songs.unshift(f); fi = 0; }
@@ -674,6 +676,40 @@ async function fetchIgPhoto(a, handle, quiet) {
   else photoFailed(a);
   render(); return false;
 }
+// Search Instagram by the artist's name (Mac only: Instagram blocks servers) and pick the right account.
+const IGS_WAIT = {};
+window.slaylistIgSearchResult = (id, res) => { const f = IGS_WAIT[id]; if (f) { delete IGS_WAIT[id]; f(res || []); } };
+function nativeIgSearch(q) {
+  return new Promise(ok => { const id = rid(8); IGS_WAIT[id] = ok; post({ action: 'igSearch', query: q, id }); setTimeout(() => { if (IGS_WAIT[id]) { delete IGS_WAIT[id]; ok([]); } }, 25000); });
+}
+// One artist at a time: candidates with photo, username, full name and a ✓ for verified accounts.
+async function igFinder(list, i) {
+  i = i || 0;
+  if (i >= list.length) { closeSheet(); toast('סיימנו'); render(); return; }
+  const a = list[i];
+  const head = '<h3>' + esc(a.name) + ' <span class="small">(' + (i + 1) + ' מתוך ' + list.length + ')</span></h3>';
+  openSheet(head + '<div class="empty" style="padding:24px">מחפש באינסטגרם…</div>', () => {});
+  const res = await nativeIgSearch(a.name);
+  const rows = res.map((r, k) => '<button class="igc" data-s="pick:' + k + '">' + (r.p ? '<img src="data:image/jpeg;base64,' + r.p + '" alt="">' : '<span class="av">?</span>') +
+    '<span class="grow"><b dir="ltr">@' + esc(r.u) + (r.v ? ' <span class="ver" title="מאומת">✓</span>' : '') + '</b><span class="small" style="display:block">' + esc(r.n) + '</span></span></button>').join('');
+  openSheet(head + (rows ? '<p class="sub" style="margin:0 4px 10px">מי מאלה?</p>' + rows : '<div class="empty" style="padding:20px">לא נמצאו חשבונות. אפשר להקליד שם משתמש.</div>') +
+    menuHtml([['type', 'הקלד שם משתמש'], ['skip', i + 1 < list.length ? 'דלג' : 'סיום']]), async k => {
+      if (k.startsWith('pick:')) { const r = res[+k.slice(5)]; openSheet(head + '<div class="empty" style="padding:24px">מביא את התמונה…</div>', () => {}); if (!(await fetchIgPhoto(a, r.u.toLowerCase(), true)) && r.p) await setPhotoB64(a, r.u, r.p); return igFinder(list, i + 1); }
+      if (k === 'type') { closeSheet(); askText('שם משתמש באינסטגרם', '', '@username', async t => { const h = igHandle(t); if (h) await fetchIgPhoto(a, h); igFinder(list, i + 1); }); return; }
+      if (k === 'skip') igFinder(list, i + 1);
+    });
+}
+// Fallback when the full photo can't be fetched: use the small search photo.
+async function setPhotoB64(a, user, b64) {
+  try { const bin = atob(b64); const u8 = new Uint8Array(bin.length); for (let j = 0; j < bin.length; j++) u8[j] = bin.charCodeAt(j);
+    a.photo = await squareJpeg(new Blob([u8]), 192); a.ig = user.toLowerCase(); touch(a); await save(); await publishWithStatus(a.id); return true; } catch (e) { return false; }
+}
+function findIgPhotos(only) {
+  if (!NATIVE) { toast('החיפוש באינסטגרם עובד באפליקציית המק'); return; }
+  const list = only ? [only] : L.artists.filter(a => !a.photo && !a.archived);
+  if (!list.length) { toast('לכל האמנים כבר יש תמונה'); return; }
+  igFinder(list, 0);
+}
 // On the Mac: bring in photos for artists that got a username on the iPhone.
 async function fillMissingPhotos() {
   if (!NATIVE) return;
@@ -885,7 +921,7 @@ function viewDesktop() {
     '<div class="sh">' + (UI.showArchive ? 'ארכיון' : 'אמנים') + '</div>' +
     arts.map(a => sideItem('dartist', a.id, a.name, songsOf(a.id).length, UI.dview === 'artist' && UI.artist === a.id, songsOf(a.id).some(x => stageOf(x) === 'production'), a.photo ? avatarHtml(a, 'mini') : '')).join('') +
     (UI.showArchive ? '' : '<button class="sb" data-a="newArtist" style="color:var(--acc2)">+ אמן חדש</button>') +
-    '<div class="sh">עוד</div>' + sideItem('toggleArchive', '', UI.showArchive ? 'חזרה לאמנים' : 'ארכיון', '', false) + sideItem('settings', '', 'הגדרות', '', false) +
+    '<div class="sh">עוד</div>' + sideItem('toggleArchive', '', UI.showArchive ? 'חזרה לאמנים' : 'ארכיון', '', false) + (NATIVE && L.artists.some(a => !a.photo && !a.archived) ? sideItem('igfind', '', 'מצא תמונות באינסטגרם', '', false) : '') + sideItem('settings', '', 'הגדרות', '', false) +
     '<div style="margin-top:auto;padding:8px">' + spaceLine() + '<div class="small" dir="ltr">Slaylist v' + APP_VERSION + '</div></div></nav>';
   // toolbar
   const title = UI.dview === 'all' ? 'כל השירים' : UI.dview === 'prod' ? 'בהפקה' : UI.dview === 'recent' ? 'אחרונים' : art ? art.name : 'Slaylist';
@@ -1316,6 +1352,7 @@ function adminClick(e) {
     case 'dver': if (!e.target.closest('button')) selectVersion(id, e); break;
     case 'toggleVArch': UI.varch[id] = !UI.varch[id]; render(); break;
     case 'settings': settingsSheet(); break;
+    case 'igfind': findIgPhotos(); break;
     case 'refresh': refreshApp(); break;
     case 'artistSort': store.set('sl_artistSort', id); render(); break;
     case 'openSong': openSong(songById(id)); break;
@@ -1436,6 +1473,7 @@ function artistMenu(a) {
   const items = [];
   if (!a.revoked && a.code) { items.push(['copy', 'העתק קישור', IC.copy]); items.push(['send', 'שלח קישור', IC.share]); items.push(['alt', 'העתק קישור חלופי', IC.link]); }
   if (!a.revoked && a.code) items.push(['links', 'קישורים', IC.link]);
+  if (NATIVE) items.push(['igfind', 'מצא באינסטגרם']);
   items.push(['ig', a.ig ? 'תמונה מאינסטגרם (@' + a.ig + ')' : 'תמונה מאינסטגרם']);
   if (a.ig) items.push(['igrefresh', 'רענן תמונה']);
   items.push(['gallery', 'בחר תמונה מהגלריה']);
@@ -1452,6 +1490,7 @@ function artistMenu(a) {
     if (k === 'alt') copyText(altLink(a.code), ALT_MSG);
     if (k === 'links') artistLinksSheet(a);
     if (k === 'ig') askInstagram(a);
+    if (k === 'igfind') findIgPhotos(a);
     if (k === 'igrefresh') fetchIgPhoto(a, a.ig);
     if (k === 'gallery') pickPhoto(a);
     if (k === 'nophoto') { delete a.photo; delete a.ig; touch(a); await save(); await publishWithStatus(a.id, 'התמונה הוסרה'); render(); }

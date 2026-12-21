@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 
-const APP_VERSION = '1.8.2';
+const APP_VERSION = '1.8.3';
 const CONFIG = {
   appKey: '2rimehxmkocy6rd',
   redirect: 'https://amiraharon1.github.io/slaylist/',
@@ -573,8 +573,10 @@ function tnOf(v) {
 function nextTn(songId, type, date) { return L.versions.filter(x => x.songId === songId && x.type === type && !x.private && (x.date || '') <= date).length + 1; }
 const stageOf = s => s.stage === 'production' ? 'production' : 'sketch';
 // A song's date = the date of its newest (non-archived) version, not when it was uploaded.
-const songUpdated = s => versionsOf(s.id).filter(v => !v.private).reduce((m, v) => (v.date || '') > m ? v.date : m, '') || s.createdAt || '';
-const sortedSongs = aid => songsOf(aid).sort((a, b) => songUpdated(b).localeCompare(songUpdated(a)));
+// Amir's own lists count private versions too (a new private sketch moves the artist up);
+// the artist's page does not (withPrivate = false), so nothing jumps there for a version they can't see.
+const songUpdated = (s, withPrivate = true) => versionsOf(s.id).filter(v => withPrivate || !v.private).reduce((m, v) => (v.date || '') > m ? v.date : m, '') || s.createdAt || '';
+const sortedSongs = (aid, withPrivate = true) => songsOf(aid).sort((a, b) => songUpdated(b, withPrivate).localeCompare(songUpdated(a, withPrivate)));
 const artistUpdated = a => songsOf(a.id).reduce((m, s) => { const u = songUpdated(s); return u > m ? u : m; }, a.createdAt || '');
 function markDeleted(id) { L.deleted[id] = nowISO(); }
 
@@ -589,7 +591,7 @@ async function writeManifest(rec, obj) {
 async function publishArtist(aid) {
   const a = artistById(aid); if (!a || a.revoked) return;
   const songsOut = [];
-  for (const s of sortedSongs(aid)) {
+  for (const s of sortedSongs(aid, false)) {
     const vs = versionsOf(s.id); const vOut = [];
     for (const v of vs) {
       if (v.private) continue;   // only Amir sees private versions
@@ -709,6 +711,32 @@ function findIgPhotos(only) {
   const list = only ? [only] : L.artists.filter(a => !a.photo && !a.archived);
   if (!list.length) { toast('לכל האמנים כבר יש תמונה'); return; }
   igFinder(list, 0);
+}
+// Refresh photos: fetch each artist's Instagram photo again and replace it only if it really changed.
+// Compared on a tiny grey thumbnail, so a re-compressed copy of the same photo doesn't count as new.
+async function imgSig(src) {
+  const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = src; });
+  const c = document.createElement('canvas'); c.width = c.height = 16; const g = c.getContext('2d'); g.drawImage(img, 0, 0, 16, 16);
+  const d = g.getImageData(0, 0, 16, 16).data, out = []; for (let i = 0; i < d.length; i += 4) out.push((d[i] * 3 + d[i + 1] * 6 + d[i + 2]) / 10); return out;
+}
+async function samePhoto(a, b) {
+  if (!a || !b) return false; if (a === b) return true;
+  try { const x = await imgSig(a), y = await imgSig(b); let t = 0; for (let i = 0; i < x.length; i++) t += Math.abs(x[i] - y[i]); return t / x.length < 8; } catch (e) { return false; }
+}
+async function refreshPhotos() {
+  if (!NATIVE) { toast('רענון התמונות עובד באפליקציית המק'); return; }
+  const list = L.artists.filter(a => a.ig && !a.archived); if (!list.length) { toast('אין אמנים עם שם משתמש באינסטגרם'); return; }
+  setSaving(true); let changed = [], failed = 0;
+  for (const a of list) {
+    try {
+      const b = await igBlob(a.ig); if (!b) { failed++; continue; }
+      const jpg = await squareJpeg(b, 192);
+      if (!(await samePhoto(jpg, a.photo))) { a.photo = jpg; touch(a); changed.push(a.id); }
+    } catch (e) { failed++; }
+  }
+  setSaving(false);
+  if (changed.length) { await save(); await publishWithStatus(changed); render(); }
+  toast((changed.length ? (changed.length === 1 ? 'עודכנה תמונה אחת' : 'עודכנו ' + changed.length + ' תמונות') : 'כל התמונות עדכניות') + (failed ? ' · לא הצלחתי לבדוק ' + failed + (failed === 1 ? ' אמן' : ' אמנים') : ''));
 }
 // On the Mac: bring in photos for artists that got a username on the iPhone.
 async function fillMissingPhotos() {
@@ -852,6 +880,7 @@ async function producerSetup() {
 function settingsSheet() {
   const sheetHtml = () => '<h3>הגדרות</h3><div class="field"><span>השם שלך כמפיק (מופיע לאמנים)</span><input class="in" id="askin" value="' + esc(L.producer || '') + '" dir="auto"></div>' +
     '<div class="field"><span>מקום ב-Dropbox</span>' + spaceLine() + '</div>' +
+    '<div class="field"><span>תמונות אמנים</span><button class="btn sec wide" data-s="refreshPhotos">רענן תמונות מאינסטגרם</button></div>' +
     '<div class="field"><span>הצעות משירים ואמנים (קריאה בלבד)</span>' + Object.keys(LINKED_APPS).map(k => {
       const on = !!store.get('sl_rt_' + k);
       return '<div class="lnk"><span class="grow"><b dir="ltr">' + LINKED_APPS[k].name + '</b><div class="small">' + (on ? (LINK.at[k] ? 'מחובר · עודכן ' + fmtDate(LINK.at[k]) : 'מחובר') : (IS_MAC && NATIVE_LOCAL ? 'לא מחובר · עכשיו מהמק' : 'לא מחובר')) + '</div></span>' +
@@ -859,6 +888,7 @@ function settingsSheet() {
     }).join('') + '</div>' +
     '<div class="row"><button class="btn pri grow" data-s="ok">שמור</button><button class="btn sec" data-s="x">סגור</button></div><div class="small" style="text-align:center;margin-top:12px" dir="ltr">Slaylist v' + APP_VERSION + ' · by STUDIO MIRI</div>';
   const onKey = async k => {
+    if (k === 'refreshPhotos') { closeSheet(); refreshPhotos(); return; }
     if (k.startsWith('link:')) { location.href = await prepareLink(k.slice(5)); return; }
     if (k.startsWith('unlink:')) { const app = k.slice(7); store.del('sl_rt_' + app); delete LTOK[app]; LINK[app] = null; delete LINK.at[app]; rebuildNative(); openSheet(sheetHtml(), onKey); return; }
     if (k !== 'ok') return closeSheet();
@@ -921,7 +951,7 @@ function viewDesktop() {
     '<div class="sh">' + (UI.showArchive ? 'ארכיון' : 'אמנים') + '</div>' +
     arts.map(a => sideItem('dartist', a.id, a.name, songsOf(a.id).length, UI.dview === 'artist' && UI.artist === a.id, songsOf(a.id).some(x => stageOf(x) === 'production'), a.photo ? avatarHtml(a, 'mini') : '')).join('') +
     (UI.showArchive ? '' : '<button class="sb" data-a="newArtist" style="color:var(--acc2)">+ אמן חדש</button>') +
-    '<div class="sh">עוד</div>' + sideItem('toggleArchive', '', UI.showArchive ? 'חזרה לאמנים' : 'ארכיון', '', false) + (NATIVE && L.artists.some(a => !a.photo && !a.archived) ? sideItem('igfind', '', 'מצא תמונות באינסטגרם', '', false) : '') + sideItem('settings', '', 'הגדרות', '', false) +
+    '<div class="sh">עוד</div>' + sideItem('toggleArchive', '', UI.showArchive ? 'חזרה לאמנים' : 'ארכיון', '', false) + (NATIVE && L.artists.some(a => !a.photo && !a.archived) ? sideItem('igfind', '', 'מצא תמונות באינסטגרם', '', false) : '') + (NATIVE && L.artists.some(a => a.ig && !a.archived) ? sideItem('refreshPhotos', '', 'רענן תמונות', '', false) : '') + sideItem('settings', '', 'הגדרות', '', false) +
     '<div style="margin-top:auto;padding:8px">' + spaceLine() + '<div class="small" dir="ltr">Slaylist v' + APP_VERSION + '</div></div></nav>';
   // toolbar
   const title = UI.dview === 'all' ? 'כל השירים' : UI.dview === 'prod' ? 'בהפקה' : UI.dview === 'recent' ? 'אחרונים' : art ? art.name : 'Slaylist';
@@ -1353,6 +1383,7 @@ function adminClick(e) {
     case 'toggleVArch': UI.varch[id] = !UI.varch[id]; render(); break;
     case 'settings': settingsSheet(); break;
     case 'igfind': findIgPhotos(); break;
+    case 'refreshPhotos': refreshPhotos(); break;
     case 'refresh': refreshApp(); break;
     case 'artistSort': store.set('sl_artistSort', id); render(); break;
     case 'openSong': openSong(songById(id)); break;

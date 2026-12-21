@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.8.1';
 const CONFIG = {
   appKey: '2rimehxmkocy6rd',
   redirect: 'https://amiraharon1.github.io/slaylist/',
@@ -647,19 +647,37 @@ async function squareJpeg(blob, size) {
     return c.toDataURL('image/jpeg', 0.82);
   } finally { URL.revokeObjectURL(url); }
 }
-async function fetchIgPhoto(a, handle) {
-  setSaving(true);
-  try {
-    const r = await fetch(CONFIG.worker + '/ig/' + encodeURIComponent(handle));
-    if (!r.ok) throw new Error('ig ' + r.status);
-    a.photo = await squareJpeg(await r.blob(), 192); a.ig = handle; touch(a);
-  } catch (e) { setSaving(false); a.ig = handle; touch(a); await save(); photoFailed(a); return false; }
-  setSaving(false);
-  await save(); await publishWithStatus(a.id, 'התמונה עודכנה'); render(); return true;
+// Instagram blocks servers (the Worker), but usually not a home connection, so the Mac app fetches the photo.
+const IG_WAIT = {};
+window.slaylistIgResult = (id, b64) => { const f = IG_WAIT[id]; if (f) { delete IG_WAIT[id]; f(b64); } };
+function nativeIg(handle) {
+  return new Promise(ok => { const id = rid(8); IG_WAIT[id] = ok; post({ action: 'igPhoto', handle, id }); setTimeout(() => { if (IG_WAIT[id]) { delete IG_WAIT[id]; ok(null); } }, 20000); });
 }
-function photoFailed(a) {
-  openSheet('<h3>לא הצלחתי להביא את התמונה מאינסטגרם</h3><p class="sub" style="margin:0 4px 14px">אולי החשבון פרטי, או שאינסטגרם חסם את הבקשה כרגע. אפשר לנסות שוב אחר כך, או לבחור תמונה מהגלריה.</p>' +
-    menuHtml([['retry', 'נסה שוב'], ['gallery', 'בחר תמונה מהגלריה']]) + '<button class="btn sec wide" data-s="x">סגור</button>', k => { closeSheet(); if (k === 'retry') fetchIgPhoto(a, a.ig); if (k === 'gallery') pickPhoto(a); });
+async function igBlob(handle) {
+  if (NATIVE) {
+    const b64 = await nativeIg(handle); if (!b64) return null;
+    const bin = atob(b64); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return new Blob([u8]);
+  }
+  try { const r = await fetch(CONFIG.worker + '/ig/' + encodeURIComponent(handle)); return r.ok ? await r.blob() : null; } catch (e) { return null; }
+}
+async function fetchIgPhoto(a, handle, quiet) {
+  if (!quiet) setSaving(true);
+  let photo = null;
+  try { const b = await igBlob(handle); if (b) photo = await squareJpeg(b, 192); } catch (e) {}
+  if (!quiet) setSaving(false);
+  a.ig = handle;
+  if (photo) { a.photo = photo; touch(a); await save(); await publishWithStatus(a.id, quiet ? null : 'התמונה עודכנה'); render(); return true; }
+  touch(a); await save();
+  if (quiet) return false;
+  if (!NATIVE) toast('נשמר. התמונה תיכנס בפעם הבאה שתפתח את Slaylist במק');
+  else photoFailed(a);
+  render(); return false;
+}
+// On the Mac: bring in photos for artists that got a username on the iPhone.
+async function fillMissingPhotos() {
+  if (!NATIVE) return;
+  for (const a of L.artists) if (a.ig && !a.photo) await fetchIgPhoto(a, a.ig, true);
 }
 function pickPhoto(a) {
   const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
@@ -776,6 +794,7 @@ async function startAdmin() {
   renderTabs(); render();
   fetchSpace();
   readLinked();
+  setTimeout(fillMissingPhotos, 1500);
   await producerSetup();
   // 1.5.0: artist pages get the new names (סקיצה 1, מיקס 2…) and the producer name once.
   // 1.6.0: songs ordered by version date.

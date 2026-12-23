@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 
-const APP_VERSION = '1.8.4';
+const APP_VERSION = '1.8.5';
 const CONFIG = {
   appKey: '2rimehxmkocy6rd',
   redirect: 'https://amiraharon1.github.io/slaylist/',
@@ -439,10 +439,14 @@ function rebuildNative() {
   applyNative(); if (UI.tab === 'upload') refreshSuggest();
 }
 const argHeader = o => JSON.stringify(o).replace(/[\u007f-￿]/g, c => '\\u' + ('000' + c.charCodeAt(0).toString(16)).slice(-4));
-async function api(ep, body, retry) {
+// Dropbox sometimes refuses for a moment when many files are written quickly: wait and try again.
+const isBusy = (status, j) => status === 429 || /too_many_(write_operations|requests)/.test((j && j.error_summary) || '');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function api(ep, body, retry, tries = 0) {
   const r = await fetch('https://api.dropboxapi.com/2/' + ep, { method: 'POST', headers: { Authorization: 'Bearer ' + await token(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (r.status === 401 && !retry) { await token(true); return api(ep, body, true); }
   const txt = await r.text(); let j; try { j = JSON.parse(txt); } catch (e) { j = { error_summary: txt }; }
+  if (!r.ok && isBusy(r.status, j) && tries < 5) { await sleep(1000 * (tries + 1)); return api(ep, body, retry, tries + 1); }
   if (!r.ok) { const e = new Error(j.error_summary || ('http ' + r.status)); e.dbx = j; e.status = r.status; throw e; }
   return j;
 }
@@ -454,7 +458,13 @@ async function dbxDownload(path) {
   const meta = JSON.parse(r.headers.get('Dropbox-API-Result') || '{}');
   return { text: await r.text(), rev: meta.rev };
 }
-function dbxUpload(path, data, mode, onProgress) {
+async function dbxUpload(path, data, mode, onProgress) {
+  for (let tries = 0; ; tries++) {
+    try { return await dbxUpload1(path, data, mode, onProgress); }
+    catch (e) { if (tries < 5 && isBusy(e.status, e.dbx)) { await sleep(1000 * (tries + 1)); continue; } throw e; }
+  }
+}
+function dbxUpload1(path, data, mode, onProgress) {
   return token().then(tk => new Promise((res, rej) => {
     const x = new XMLHttpRequest();
     x.open('POST', 'https://content.dropboxapi.com/2/files/upload');
@@ -611,9 +621,18 @@ async function publishArtist(aid) {
 const BY = () => (L && L.producer) || '';
 async function publishWithStatus(aids, msg) {
   setSaving(true);
-  try { for (const id of [].concat(aids)) await publishArtist(id); if (msg) toast(msg); }
-  catch (e) { toast(isSpaceErr(e) ? SPACE_MSG : 'הפרסום לא הצליח. נסה שוב'); console.error(e); }
-  finally { setSaving(false); }
+  const failed = []; let space = false;
+  try {
+    for (const id of [].concat(aids)) {
+      try { await publishArtist(id); }
+      catch (e) { console.error(e); if (isSpaceErr(e)) space = true; const a = artistById(id); failed.push(a ? a.name : id); }
+    }
+    // Keep the links that publishing created, so the same links are used next time.
+    try { await save(); } catch (e) { console.error(e); }
+    if (space) toast(SPACE_MSG);
+    else if (failed.length) toast('לא הצלחתי לעדכן את העמוד של ' + joinNames(failed) + '. נסה שוב');
+    else if (msg) toast(msg);
+  } finally { setSaving(false); }
 }
 async function revokeRecord(rec) { await revokeLink(rec.mlink); rec.mlink = null; rec.code = null; rec.mhash = null; touch(rec); }
 async function revokeAll(a) {
@@ -892,8 +911,12 @@ async function startAdmin() {
   await producerSetup();
   // 1.5.0: artist pages get the new names (סקיצה 1, מיקס 2…) and the producer name once.
   // 1.6.0: songs ordered by version date.
-  if (L.pub !== 160) {
-    try { for (const a of L.artists) if (!a.revoked && a.code) await publishArtist(a.id); L.pub = 160; await save(); } catch (e) { console.error(e); }
+  // 1.8.5: refresh every artist page once (some missed an update when Dropbox refused for a moment).
+  if (L.pub !== 185) {
+    let ok = true;
+    for (const a of L.artists) if (!a.revoked && a.code) { try { await publishArtist(a.id); } catch (e) { ok = false; console.error(e); } }
+    if (ok) L.pub = 185;
+    try { await save(); } catch (e) { console.error(e); }
   }
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState !== 'visible') return;

@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 
-const APP_VERSION = '1.8.5';
+const APP_VERSION = '1.9.0';
 const CONFIG = {
   appKey: '2rimehxmkocy6rd',
   redirect: 'https://amiraharon1.github.io/slaylist/',
@@ -223,7 +223,9 @@ function renderPlayer() {
   // Like Demo God: title on top, a full-width bar with a big draggable knob underneath.
   el.innerHTML = '<div class="in2"><button class="ib fill pbig" id="pp" aria-label="' + (audio.paused ? 'נגן' : 'השהה') + '" style="color:var(--on)">' + (audio.paused ? IC.play : IC.pause) + '</button>' +
     '<div class="pcol"><div class="ptitle"><b>' + esc(P.title) + '</b><span class="small">' + esc(P.sub) + '</span></div>' +
-    '<div class="prow"><div class="prog" id="prog" role="slider" aria-label="מיקום בשיר" tabindex="0"><i><b id="progb"></b></i><span class="knob" id="knob"></span></div><span class="time" id="ptime">0:00</span></div></div></div>';
+    '<div class="prow"><div class="prog' + (wavePeaks() ? ' wave' : '') + '" id="prog" role="slider" aria-label="מיקום בשיר" tabindex="0">' +
+    (wavePeaks() ? '<canvas id="wcv"></canvas><span class="wline" id="wline"></span><span class="wtip" id="wtip"></span>' : '<i><b id="progb"></b></i><span class="knob" id="knob"></span>') +
+    '</div><span class="time" id="ptime">0:00</span></div></div></div>';
   $('#pp').onclick = () => { audio.paused ? audio.play().catch(() => {}) : audio.pause(); };
   const prog = $('#prog');
   const frac = e => { const r = prog.getBoundingClientRect(); return Math.max(0, Math.min(1, (r.right - e.clientX) / r.width)); };
@@ -238,6 +240,80 @@ function renderPlayer() {
   tick();
 }
 let SCRUB = null;
+/* ---------- waveform (fix 41): Amir's player only ---------- */
+const PEAK_N = 200, PEAK_CH = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_';
+let ACTX = null;
+function peaksFromBuffer(ab) {
+  // An offline context does not touch the phone's audio session, so playback is never interrupted.
+  const OC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  ACTX = ACTX || (OC ? new OC(1, 22050, 22050) : new (window.AudioContext || window.webkitAudioContext)());
+  return new Promise((ok, no) => {
+    const done = buf => {
+      try {
+        const chs = []; for (let c = 0; c < buf.numberOfChannels; c++) chs.push(buf.getChannelData(c));
+        const len = buf.length, step = len / PEAK_N, out = [];
+        for (let i = 0; i < PEAK_N; i++) {
+          const a = Math.floor(i * step), b = Math.min(len, Math.floor((i + 1) * step)); let m = 0;
+          const stride = Math.max(1, Math.floor((b - a) / 2000));   // enough samples to find the peak
+          for (const ch of chs) for (let j = a; j < b; j += stride) { const x = ch[j] < 0 ? -ch[j] : ch[j]; if (x > m) m = x; }
+          out.push(m);
+        }
+        const mx = Math.max(...out) || 1;
+        ok(out.map(x => PEAK_CH[Math.round(Math.sqrt(x / mx) * 63)]).join(''));
+      } catch (e) { no(e); }
+    };
+    const pr = ACTX.decodeAudioData(ab, done, no); if (pr && pr.then) pr.then(() => {}, no);
+  });
+}
+const peaksFromFile = async f => peaksFromBuffer(await f.arrayBuffer());
+async function dbxDownloadBuf(path) {
+  const r = await fetch('https://content.dropboxapi.com/2/files/download', { method: 'POST', headers: { Authorization: 'Bearer ' + await token(), 'Dropbox-API-Arg': argHeader({ path }) } });
+  if (r.status === 401) { await token(true); return dbxDownloadBuf(path); }
+  if (!r.ok) throw new Error('download ' + r.status);
+  return r.arrayBuffer();
+}
+// The version behind the player, when it is Amir's player (artists don't see the waveform for now).
+function playingVersion() { return P.key && P.key.startsWith('a:') && typeof L !== 'undefined' && L ? L.versions.find(x => x.id === P.key.slice(2)) : null; }
+function wavePeaks() { const v = playingVersion(); return v && typeof v.peaks === 'string' && v.peaks.length === PEAK_N ? v.peaks : null; }
+function drawWave(cv, pk, frac) {
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight; if (!w || !h) return;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  const n = Math.max(40, Math.min(PEAK_N, Math.floor(w / 3))), bw = w / n;
+  const cs = getComputedStyle(document.documentElement), on = cs.getPropertyValue('--acc').trim() || '#FF9A6B', off = '#6E4434';
+  for (let i = 0; i < n; i++) {
+    // bars are averaged from the stored peaks to fit the width; the start of the song is on the right
+    const a = Math.floor(i * PEAK_N / n), b = Math.max(a + 1, Math.floor((i + 1) * PEAK_N / n)); let m = 0;
+    for (let j = a; j < b; j++) m = Math.max(m, PEAK_CH.indexOf(pk[j]) / 63);
+    const bh = Math.max(2, m * h), x = w - (i + 1) * bw;
+    g.fillStyle = (i + 0.5) / n <= frac ? on : off;
+    const bwid = Math.max(1, bw * 0.62), r = Math.min(1.5, bwid / 2);
+    const rx = x + (bw - bwid) / 2, ry = (h - bh) / 2;
+    if (g.roundRect) { g.beginPath(); g.roundRect(rx, ry, bwid, bh, r); g.fill(); } else g.fillRect(rx, ry, bwid, bh);
+  }
+}
+// Versions uploaded before 1.9.0 get their waveform the first time they play, or in the background on the Mac.
+const PEAK_BUSY = new Set(); let PEAK_SAVE = null;
+async function ensurePeaks(v) {
+  if (!v || (typeof v.peaks === 'string' && v.peaks.length === PEAK_N) || PEAK_BUSY.has(v.id) || v.peaksFail >= 2) return false;
+  PEAK_BUSY.add(v.id);
+  try {
+    const pk = await peaksFromBuffer(await dbxDownloadBuf(v.path));
+    v.peaks = pk; delete v.peaksFail; touch(v);
+    if (!PEAK_SAVE) PEAK_SAVE = setTimeout(() => { PEAK_SAVE = null; save().catch(e => console.error(e)); }, 4000);
+    if (P.key === 'a:' + v.id) renderPlayer();
+    return true;
+  } catch (e) { console.error(e); v.peaksFail = (v.peaksFail || 0) + 1; return false; }
+  finally { PEAK_BUSY.delete(v.id); }
+}
+async function fillMissingPeaks() {
+  // One version at a time, newest first, with a pause between, so it never gets in the way.
+  const list = L.versions.filter(v => !v.archived && !(typeof v.peaks === 'string' && v.peaks.length === PEAK_N)).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  for (const v of list) {
+    if (document.visibilityState === 'hidden') { await sleep(20000); continue; }
+    await ensurePeaks(v); await sleep(2500);
+  }
+}
 // Real length of each version. iPhone Safari can report a too-short length right after a jump
 // (it showed "0:18 / 0:18" on a 3:30 song), so we keep the longest length ever seen for it.
 const DUR = (() => { try { return JSON.parse(localStorage.getItem('sl_dur') || '{}'); } catch (e) { return {}; } })();
@@ -254,9 +330,19 @@ function curDur() {
 }
    // seconds under the finger while dragging the knob
 function tick() {
-  const b = $('#progb'), t = $('#ptime'), k = $('#knob'); if (!b) return;
+  const t = $('#ptime'); if (!t) return;
   const d = curDur(), cur = SCRUB != null ? SCRUB : audio.currentTime;
   const pct = d ? Math.min(100, cur / d * 100) : 0;
+  const cv = $('#wcv');
+  if (cv) {
+    drawWave(cv, wavePeaks(), pct / 100);
+    const ln = $('#wline'), tip = $('#wtip');
+    if (ln) ln.style.right = pct + '%';
+    if (tip) { tip.style.right = pct + '%'; tip.textContent = fmtTime(cur); }
+    t.textContent = fmtTime(cur) + (d ? ' / ' + fmtTime(d) : '');
+    return;
+  }
+  const b = $('#progb'), k = $('#knob'); if (!b) return;
   b.style.width = pct + '%'; if (k) { k.style.right = pct + '%'; k.hidden = !d; }
   t.textContent = fmtTime(cur) + (d ? ' / ' + fmtTime(d) : '');
 }
@@ -318,11 +404,12 @@ function renderViewer() {
         (s.code ? '<button class="ib" data-smenu="' + i + '" aria-label="שתף שיר">' + IC.share + '</button>' : '') + '</div><div class="versions">' +
         s.versions.map((v, j) => vRow(v, s.title, { menu: true, notes: true, isNew: fi === 0 && i === 0 && j === 0 })).join('') + '</div></section>';
     });
-  } else if (m.kind === 'song') {
-    h += '<h1>' + esc(m.title) + '</h1>' + (m.artist ? '<div class="sub">' + esc(m.artist) + '</div>' : '') + '</div><div class="versions" style="display:flex">' +
-      m.versions.map(v => vRow(v, m.title, {})).join('') + '</div>';
   } else {
-    h += '<h1>' + esc(m.title) + '</h1>' + (m.artist ? '<div class="sub">' + esc(m.artist) + '</div>' : '') + '</div><div class="versions" style="display:flex">' + vRow(m, m.title, {}) + '</div>';
+    // Song page and single-version page: the artists' photos beside the title (fix 40).
+    const phs = (Array.isArray(m.photos) ? m.photos : []).filter(x => typeof x === 'string' && /^data:image\/jpeg;base64,[\w+/=]+$/.test(x)).slice(0, 4);
+    const av = phs.length ? '<div class="vavs' + (phs.length > 1 ? ' multi' : '') + '">' + phs.map(x => '<div class="vav"><img src="' + x + '" alt=""></div>').join('') + '</div>' : '';
+    h += '<div class="vhead">' + av + '<div class="grow"><h1>' + esc(m.title) + '</h1>' + (m.artist ? '<div class="sub">' + esc(m.artist) + '</div>' : '') + '</div></div></div><div class="versions" style="display:flex">' +
+      (m.kind === 'song' ? m.versions.map(v => vRow(v, m.title, {})).join('') : vRow(m, m.title, {})) + '</div>';
   }
   $('#app').innerHTML = h + '</div>';
   rerenderPlaying();
@@ -607,11 +694,11 @@ async function publishArtist(aid) {
       if (v.private) continue;   // only Amir sees private versions
       if (!v.alink) { v.alink = await makeLink(v.path); v.audio = rawUrl(v.alink); touch(v); }
       const tn = tnOf(v);
-      if (!s.noShare) await writeManifest(v, { kind: 'version', by: BY(), title: s.title, artist: joinNames(artistNamesOf(s)), n: v.n, tn, type: v.type, date: v.date, audio: audioOut(v) });
+      if (!s.noShare) await writeManifest(v, Object.assign({ kind: 'version', by: BY(), title: s.title, artist: joinNames(artistNamesOf(s)), n: v.n, tn, type: v.type, date: v.date, audio: audioOut(v) }, photosOf(s)));
       vOut.push({ n: v.n, tn, type: v.type, date: v.date, audio: audioOut(v), code: s.noShare ? undefined : v.code, notes: (v.notes || []).map(n => ({ date: n.date, text: n.text })) });
     }
     if (!vOut.length) continue;   // every version archived: the song is hidden from the artist
-    if (!s.noShare) await writeManifest(s, { kind: 'song', by: BY(), title: s.title, artist: joinNames(artistNamesOf(s)), versions: vOut.map(x => ({ n: x.n, tn: x.tn, type: x.type, date: x.date, audio: x.audio })) });
+    if (!s.noShare) await writeManifest(s, Object.assign({ kind: 'song', by: BY(), title: s.title, artist: joinNames(artistNamesOf(s)), versions: vOut.map(x => ({ n: x.n, tn: x.tn, type: x.type, date: x.date, audio: x.audio })) }, photosOf(s)));
     const others = artistNamesOf(s).filter(n => n !== a.name);
     songsOut.push(Object.assign({ id: s.id, title: s.title, code: s.noShare ? undefined : s.code, versions: vOut }, others.length ? { with: others } : {}));
   }
@@ -619,6 +706,8 @@ async function publishArtist(aid) {
   await save();
 }
 const BY = () => (L && L.producer) || '';
+// The photos of the song's artists, in their order, only those that have one.
+function photosOf(s) { const ph = artistIdsOf(s).map(artistById).filter(a => a && a.photo).map(a => a.photo); return ph.length ? { photos: ph } : {}; }
 async function publishWithStatus(aids, msg) {
   setSaving(true);
   const failed = []; let space = false;
@@ -652,7 +741,7 @@ async function privateLink(v) {
   const s = songById(v.songId); setSaving(true);
   try {
     if (!v.alink) { v.alink = await makeLink(v.path); v.audio = rawUrl(v.alink); touch(v); }
-    await writeManifest(v, { kind: 'version', by: BY(), title: s.title, artist: joinNames(artistNamesOf(s)), n: '', priv: true, type: v.type, date: v.date, audio: audioOut(v) });
+    await writeManifest(v, Object.assign({ kind: 'version', by: BY(), title: s.title, artist: joinNames(artistNamesOf(s)), n: '', priv: true, type: v.type, date: v.date, audio: audioOut(v) }, photosOf(s)));
     await save(); return v.code;
   } finally { setSaving(false); }
 }
@@ -791,7 +880,9 @@ async function replaceFile(v, file) {
     // Same path, overwrite: the file keeps its Dropbox id, so every shared link keeps working.
     await dbxUpload(v.path, file, 'overwrite', p => { const b = $('#rbar'), t = $('#rpct'); if (b) b.style.width = Math.round(p * 100) + '%'; if (t) t.textContent = Math.round(p * 100) + '%'; });
   } catch (e) { closeSheet(); toast(isSpaceErr(e) ? SPACE_MSG : 'ההחלפה לא הצליחה. הקובץ הקודם נשאר'); return; }
-  v.size = file.size; v.origName = file.name; v.replacedAt = nowISO(); v.rv = Date.now().toString(36); touch(v);
+  v.size = file.size; v.origName = file.name; v.replacedAt = nowISO(); v.rv = Date.now().toString(36);
+  delete v.peaks; delete v.peaksFail; try { v.peaks = await peaksFromFile(file); } catch (e) { console.error(e); }
+  touch(v);
   delete TL[v.path]; delete DUR['a:' + v.id];
   const it = POOL.get('a:' + v.id); if (it) { if (P.key === 'a:' + v.id) { audio.pause(); P.key = null; renderPlayer(); } it.el.removeAttribute('src'); POOL.delete('a:' + v.id); }
   closeSheet();
@@ -908,14 +999,16 @@ async function startAdmin() {
   fetchSpace();
   readLinked();
   setTimeout(fillMissingPhotos, 1500);
+  if (NATIVE) setTimeout(fillMissingPeaks, 25000);
   await producerSetup();
   // 1.5.0: artist pages get the new names (סקיצה 1, מיקס 2…) and the producer name once.
   // 1.6.0: songs ordered by version date.
   // 1.8.5: refresh every artist page once (some missed an update when Dropbox refused for a moment).
-  if (L.pub !== 185) {
+  // 1.9.0: song and version pages get the artists' photos.
+  if (L.pub !== 190) {
     let ok = true;
     for (const a of L.artists) if (!a.revoked && a.code) { try { await publishArtist(a.id); } catch (e) { ok = false; console.error(e); } }
-    if (ok) L.pub = 185;
+    if (ok) L.pub = 190;
     try { await save(); } catch (e) { console.error(e); }
   }
   document.addEventListener('visibilitychange', async () => {
@@ -1129,6 +1222,7 @@ function ctxOutside(e) { if (!e.target.closest('.ctx')) closeCtx(); }
 function closeCtx() { document.querySelectorAll('.ctx').forEach(m => m.remove()); document.removeEventListener('mousedown', ctxOutside, true); }
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeCtx(); });
 function playVersion(v) {
+  ensurePeaks(v);
   const s = songById(v.songId); const list = versionsOf(s.id).concat(UI.varch[s.id] ? archivedOf(s.id) : []);
   const i = list.findIndex(x => x.id === v.id); const nb = list[i + 1] || list[i - 1];
   playItem('a:' + v.id, s.title + ' · ' + verLabel(v), joinNames(artistNamesOf(s)), () => tempLink(v.path), 'song:' + s.id,
@@ -1360,6 +1454,7 @@ async function doUpload() {
     if (u.key && !(s.aliases || []).includes(u.key)) { s.aliases = (s.aliases || []).concat(u.key); touch(s); }
     const n = L.versions.filter(x => x.songId === s.id).reduce((m, x) => Math.max(m, x.n || 0), 0) + 1;
     const v = { id: rid(10), songId: s.id, n, type: u.type, date: u.date || nowISO(), uploadedAt: nowISO(), ...(u.priv ? { private: true } : {}), path: '/audio/' + a.id + '/' + s.id + '/' + rid(8) + '.mp3', size: u.file.size, origName: u.file.name, notes: u.note.trim() ? [{ id: rid(8), date: nowISO(), text: u.note.trim() }] : [] };
+    try { v.peaks = await peaksFromFile(u.file); } catch (e) { console.error(e); }
     await dbxUpload(v.path, u.file, 'add', p => { u.pct = p * 0.85; const b = $('.progress b'); if (b) b.style.width = Math.round(u.pct * 100) + '%'; });
     touch(v); L.versions.push(v); touch(s);
     store.set('sl_lastArtist', a.id);

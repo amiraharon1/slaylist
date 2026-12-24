@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '1.9.1';
 const CONFIG = {
   appKey: '2rimehxmkocy6rd',
   redirect: 'https://amiraharon1.github.io/slaylist/',
@@ -251,15 +251,17 @@ function peaksFromBuffer(ab) {
     const done = buf => {
       try {
         const chs = []; for (let c = 0; c < buf.numberOfChannels; c++) chs.push(buf.getChannelData(c));
+        // Like the iPhone: the average loudness (RMS) of each part, with the last 12 dB spread over the
+        // full height, so quiet parts are clearly lower than the chorus even in a loud mix.
         const len = buf.length, step = len / PEAK_N, out = [];
         for (let i = 0; i < PEAK_N; i++) {
-          const a = Math.floor(i * step), b = Math.min(len, Math.floor((i + 1) * step)); let m = 0;
-          const stride = Math.max(1, Math.floor((b - a) / 2000));   // enough samples to find the peak
-          for (const ch of chs) for (let j = a; j < b; j += stride) { const x = ch[j] < 0 ? -ch[j] : ch[j]; if (x > m) m = x; }
-          out.push(m);
+          const a = Math.floor(i * step), b = Math.min(len, Math.floor((i + 1) * step)); let sum = 0, cnt = 0;
+          const stride = Math.max(1, Math.floor((b - a) / 4000));
+          for (const ch of chs) for (let j = a; j < b; j += stride) { sum += ch[j] * ch[j]; cnt++; }
+          out.push(Math.sqrt(sum / (cnt || 1)));
         }
         const mx = Math.max(...out) || 1;
-        ok(out.map(x => PEAK_CH[Math.round(Math.sqrt(x / mx) * 63)]).join(''));
+        ok(out.map(x => { const db = 20 * Math.log10(Math.max(x / mx, 1e-4)); return PEAK_CH[Math.round(Math.max(0.04, Math.min(1, (db + 12) / 12)) * 63)]; }).join(''));
       } catch (e) { no(e); }
     };
     const pr = ACTX.decodeAudioData(ab, done, no); if (pr && pr.then) pr.then(() => {}, no);
@@ -274,7 +276,7 @@ async function dbxDownloadBuf(path) {
 }
 // The version behind the player, when it is Amir's player (artists don't see the waveform for now).
 function playingVersion() { return P.key && P.key.startsWith('a:') && typeof L !== 'undefined' && L ? L.versions.find(x => x.id === P.key.slice(2)) : null; }
-function wavePeaks() { const v = playingVersion(); return v && typeof v.peaks === 'string' && v.peaks.length === PEAK_N ? v.peaks : null; }
+function wavePeaks() { const v = playingVersion(); return v && typeof v.wave === 'string' && v.wave.length === PEAK_N ? v.wave : null; }
 function drawWave(cv, pk, frac) {
   const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight; if (!w || !h) return;
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
@@ -295,11 +297,11 @@ function drawWave(cv, pk, frac) {
 // Versions uploaded before 1.9.0 get their waveform the first time they play, or in the background on the Mac.
 const PEAK_BUSY = new Set(); let PEAK_SAVE = null;
 async function ensurePeaks(v) {
-  if (!v || (typeof v.peaks === 'string' && v.peaks.length === PEAK_N) || PEAK_BUSY.has(v.id) || v.peaksFail >= 2) return false;
+  if (!v || (typeof v.wave === 'string' && v.wave.length === PEAK_N) || PEAK_BUSY.has(v.id) || v.peaksFail >= 2) return false;
   PEAK_BUSY.add(v.id);
   try {
     const pk = await peaksFromBuffer(await dbxDownloadBuf(v.path));
-    v.peaks = pk; delete v.peaksFail; touch(v);
+    v.wave = pk; delete v.peaks; delete v.peaksFail; touch(v);
     if (!PEAK_SAVE) PEAK_SAVE = setTimeout(() => { PEAK_SAVE = null; save().catch(e => console.error(e)); }, 4000);
     if (P.key === 'a:' + v.id) renderPlayer();
     return true;
@@ -308,7 +310,7 @@ async function ensurePeaks(v) {
 }
 async function fillMissingPeaks() {
   // One version at a time, newest first, with a pause between, so it never gets in the way.
-  const list = L.versions.filter(v => !v.archived && !(typeof v.peaks === 'string' && v.peaks.length === PEAK_N)).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  const list = L.versions.filter(v => !v.archived && !(typeof v.wave === 'string' && v.wave.length === PEAK_N)).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
   for (const v of list) {
     if (document.visibilityState === 'hidden') { await sleep(20000); continue; }
     await ensurePeaks(v); await sleep(2500);
@@ -881,7 +883,7 @@ async function replaceFile(v, file) {
     await dbxUpload(v.path, file, 'overwrite', p => { const b = $('#rbar'), t = $('#rpct'); if (b) b.style.width = Math.round(p * 100) + '%'; if (t) t.textContent = Math.round(p * 100) + '%'; });
   } catch (e) { closeSheet(); toast(isSpaceErr(e) ? SPACE_MSG : 'ההחלפה לא הצליחה. הקובץ הקודם נשאר'); return; }
   v.size = file.size; v.origName = file.name; v.replacedAt = nowISO(); v.rv = Date.now().toString(36);
-  delete v.peaks; delete v.peaksFail; try { v.peaks = await peaksFromFile(file); } catch (e) { console.error(e); }
+  delete v.peaks; delete v.wave; delete v.peaksFail; try { v.wave = await peaksFromFile(file); } catch (e) { console.error(e); }
   touch(v);
   delete TL[v.path]; delete DUR['a:' + v.id];
   const it = POOL.get('a:' + v.id); if (it) { if (P.key === 'a:' + v.id) { audio.pause(); P.key = null; renderPlayer(); } it.el.removeAttribute('src'); POOL.delete('a:' + v.id); }
@@ -1454,7 +1456,7 @@ async function doUpload() {
     if (u.key && !(s.aliases || []).includes(u.key)) { s.aliases = (s.aliases || []).concat(u.key); touch(s); }
     const n = L.versions.filter(x => x.songId === s.id).reduce((m, x) => Math.max(m, x.n || 0), 0) + 1;
     const v = { id: rid(10), songId: s.id, n, type: u.type, date: u.date || nowISO(), uploadedAt: nowISO(), ...(u.priv ? { private: true } : {}), path: '/audio/' + a.id + '/' + s.id + '/' + rid(8) + '.mp3', size: u.file.size, origName: u.file.name, notes: u.note.trim() ? [{ id: rid(8), date: nowISO(), text: u.note.trim() }] : [] };
-    try { v.peaks = await peaksFromFile(u.file); } catch (e) { console.error(e); }
+    try { v.wave = await peaksFromFile(u.file); } catch (e) { console.error(e); }
     await dbxUpload(v.path, u.file, 'add', p => { u.pct = p * 0.85; const b = $('.progress b'); if (b) b.style.width = Math.round(u.pct * 100) + '%'; });
     touch(v); L.versions.push(v); touch(s);
     store.set('sl_lastArtist', a.id);

@@ -2,11 +2,20 @@
 (function () {
 'use strict';
 
-const APP_VERSION = '2.0.0';
-// On the iPhone the app scrolls inside #app, not the page: iOS sometimes left the page shifted
-// (the tab bar showed up in the middle of the screen while scrolling).
-function toTop() { window.scrollTo(0, 0); const a = document.getElementById('app'); if (a) a.scrollTop = 0; }
-document.addEventListener('focusout', () => { if (document.body.classList.contains('admin') && !document.body.classList.contains('desk')) setTimeout(() => { if (!document.activeElement || !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) window.scrollTo(0, 0); }, 60); });
+const APP_VERSION = '2.0.1';
+// iOS 26 sometimes leaves the page shifted (visualViewport.offsetTop stays above 0), and the fixed
+// tab bar then shows up in the middle of the screen. 2.0.0 made #app a full-screen fixed box, which
+// on the iPhone left a gap under the tab bar, so 2.0.1 is back to page scrolling and nudges the page
+// back into place instead, whenever the shift is seen with no keyboard open.
+function toTop() { window.scrollTo(0, 0); }
+function fixShift() {
+  const vv = window.visualViewport; if (!vv) return;
+  const typing = document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+  if (!typing && vv.offsetTop > 0.5 && vv.scale <= 1.01) window.scrollTo(window.scrollX, window.scrollY);
+}
+if (window.visualViewport) { visualViewport.addEventListener('resize', () => setTimeout(fixShift, 80)); visualViewport.addEventListener('scroll', () => setTimeout(fixShift, 80)); }
+document.addEventListener('focusout', () => setTimeout(fixShift, 120));
+window.addEventListener('scrollend', fixShift);
 const CONFIG = {
   appKey: '2rimehxmkocy6rd',
   redirect: 'https://amiraharon1.github.io/slaylist/',
@@ -81,6 +90,7 @@ function toast(msg) {
   t.textContent = msg; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 2600);
 }
 const IC = {
+  gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   play: '<svg viewBox="0 0 16 16" aria-hidden="true"><polygon points="4,2.5 13.5,8 4,13.5" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>',
   pause: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="2" width="3.5" height="12" rx="1" fill="currentColor"/><rect x="9.5" y="2" width="3.5" height="12" rx="1" fill="currentColor"/></svg>',
   share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 8l5-5 5 5M5 13v7h14v-7"/></svg>',
@@ -1275,7 +1285,7 @@ function viewArtists() {
   const abc = store.get('sl_artistSort') === 'abc';
   list.sort(abc ? (a, b) => a.name.localeCompare(b.name, 'he') : (a, b) => artistUpdated(b).localeCompare(artistUpdated(a)));
   let h = '<div class="wrap"><div class="row" style="margin-bottom:12px"><h1 class="grow" style="margin:0">' + (UI.showArchive ? 'ארכיון' : 'אמנים') + '</h1>' +
-    refreshBtn() + '<button class="ib fill" data-a="newArtist" aria-label="אמן חדש" style="color:var(--on);font-size:26px">+</button></div>' +
+    '<button class="ib round" data-a="settings" aria-label="הגדרות" style="color:var(--ink)">' + IC.gear + '</button>' + refreshBtn() + '<button class="ib fill" data-a="newArtist" aria-label="אמן חדש" style="color:var(--on);font-size:26px">+</button></div>' +
     '<input class="in" type="search" placeholder="חיפוש אמן או שיר" value="' + esc(UI.q) + '" data-i="q" aria-label="חיפוש">' +
     '<div class="seg sortseg" role="group" aria-label="מיון"><button class="' + (abc ? '' : 'on') + '" data-a="artistSort" data-id="recent">אחרונים</button><button class="' + (abc ? 'on' : '') + '" data-a="artistSort" data-id="abc">א-ב</button></div>' +
     '<div class="list" style="margin-top:6px">';
@@ -1284,7 +1294,7 @@ function viewArtists() {
     const ss = songsOf(a.id); const prod = ss.some(s => stageOf(s) === 'production');
     h += '<button class="item" data-a="openArtist" data-id="' + a.id + '">' + avatarHtml(a) + '<span class="grow"><span style="display:block;font-size:17px;font-weight:700">' + esc(a.name) + '</span><span class="small">' + ss.length + (ss.length === 1 ? ' שיר' : ' שירים') + ' · ' + esc(fmtDate(artistUpdated(a)) || '—') + (a.revoked ? ' · אין קישור פעיל' : '') + '</span></span>' + (prod ? '<span class="chip gold">בהפקה</span>' : '') + '</button>';
   });
-  h += '</div><div class="row" style="justify-content:center;margin-top:18px"><button class="btn sec" data-a="toggleArchive">' + (UI.showArchive ? 'חזרה לאמנים' : 'ארכיון') + '</button><button class="btn sec" data-a="settings">הגדרות</button></div><div style="text-align:center;margin-top:14px">' + spaceLine() + '</div><div class="small" style="text-align:center;margin-top:6px" dir="ltr">Slaylist v' + APP_VERSION + ' · by STUDIO MIRI</div></div>';
+  h += '</div><div class="row" style="justify-content:center;margin-top:18px"><button class="btn sec" data-a="toggleArchive">' + (UI.showArchive ? 'חזרה לאמנים' : 'ארכיון') + '</button></div><div style="text-align:center;margin-top:14px">' + spaceLine() + '</div><div class="small" style="text-align:center;margin-top:6px" dir="ltr">Slaylist v' + APP_VERSION + ' · by STUDIO MIRI</div></div>';
   return h;
 }
 
